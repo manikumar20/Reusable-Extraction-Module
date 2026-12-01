@@ -250,16 +250,35 @@ export const insertExtractedDocument = async (input: {
   documentType: string;
   templateId?: number | null;
   fileData: Buffer;
+  originalSizeBytes?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokenCostUsd?: number | null;
 }) => {
   const { rows } = await getPool().query<{ id: number }>(
     `
       INSERT INTO documents (
-        file_name, stored_name, mime_type, document_type, status, source, template_id, file_data, completed_at, in_library
+        file_name, stored_name, mime_type, document_type, status, source, template_id, file_data,
+        completed_at, in_library, original_size_bytes, input_tokens, output_tokens, token_cost_usd
       )
-      VALUES ($1, '', $2, $3, 'Completed', 'AI', $4, $5, NOW(), FALSE)
+      VALUES ($1, '', $2, $3, 'Completed', 'AI', $4, $5, NOW(), FALSE, $6, $7, $8, $9)
       RETURNING id
     `,
-    [input.fileName, input.mimeType, input.documentType, input.templateId ?? null, input.fileData],
+    [
+      input.fileName,
+      input.mimeType,
+      input.documentType,
+      input.templateId ?? null,
+      input.fileData,
+      typeof input.originalSizeBytes === "number" && input.originalSizeBytes > 0
+        ? Math.round(input.originalSizeBytes)
+        : null,
+      typeof input.inputTokens === "number" ? Math.max(0, Math.round(input.inputTokens)) : null,
+      typeof input.outputTokens === "number" ? Math.max(0, Math.round(input.outputTokens)) : null,
+      typeof input.tokenCostUsd === "number" && Number.isFinite(input.tokenCostUsd)
+        ? input.tokenCostUsd
+        : null,
+    ],
   );
   const row = rows[0];
   if (!row) throw new Error("Document insert did not return a row.");

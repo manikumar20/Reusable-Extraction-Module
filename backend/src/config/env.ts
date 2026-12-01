@@ -68,18 +68,27 @@ export const env = {
   anthropicApiKey: optional("ANTHROPIC_API_KEY"),
   anthropicAuthToken: optional("ANTHROPIC_AUTH_TOKEN"),
   googleDriveApiKey: optional("GOOGLE_DRIVE_API_KEY") || optional("GOOGLE_API_KEY"),
+  /** OAuth client for Google Drive account connect (Google Cloud Console → OAuth client). */
+  googleClientId: optional("GOOGLE_CLIENT_ID"),
+  googleClientSecret: optional("GOOGLE_CLIENT_SECRET"),
+  googleRedirectUri: optional("GOOGLE_REDIRECT_URI", "http://localhost:8787/api/google/callback"),
+  googleFrontendRedirect: optional(
+    "GOOGLE_FRONTEND_REDIRECT",
+    optional("MS_FRONTEND_REDIRECT", "http://localhost:5173/settings/configurations"),
+  ),
   msClientId: optional("MS_CLIENT_ID"),
   msClientSecret: optional("MS_CLIENT_SECRET"),
   msTenantId: optional("MS_TENANT_ID"),
   /** OAuth redirect for delegated OneDrive connect (must match Azure App Registration). */
   msRedirectUri: optional("MS_REDIRECT_URI", "http://localhost:8787/api/onedrive/callback"),
   /** Where to send the browser after Microsoft sign-in. */
-  msFrontendRedirect: optional("MS_FRONTEND_REDIRECT", "http://localhost:5173/"),
+  msFrontendRedirect: optional("MS_FRONTEND_REDIRECT", "http://localhost:5173/settings/configurations"),
   isProduction: required("NODE_ENV") === "production",
 } as const;
 
 const msGraphConfigured = Boolean(env.msClientId && env.msClientSecret && env.msTenantId);
+const googleOAuthConfigured = Boolean(env.googleClientId && env.googleClientSecret);
 
 console.info(
-  `Env loaded from ${ENV_FILE} (ANTHROPIC_API_KEY ${env.anthropicApiKey ? "set" : "missing"}, GOOGLE_DRIVE_API_KEY ${env.googleDriveApiKey ? "set" : "missing"}, MS_GRAPH ${msGraphConfigured ? "set" : "missing"})`,
+  `Env loaded from ${ENV_FILE} (ANTHROPIC_API_KEY ${env.anthropicApiKey ? "set" : "missing"}, GOOGLE_DRIVE_API_KEY ${env.googleDriveApiKey ? "set" : "missing"}, GOOGLE_OAUTH ${googleOAuthConfigured ? "set" : "missing"}, MS_GRAPH ${msGraphConfigured ? "set" : "missing"})`,
 );

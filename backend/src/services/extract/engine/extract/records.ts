@@ -53,14 +53,14 @@ export const lineFieldValues = (line: ExtractedLine): LineExtraFields => ({
  * every optional key on every row (that was slowing large catalogs).
  */
 const extractToolFor = (fields: CatalogField[], templateFields: boolean): Anthropic.Tool => {
-  const required = templateFields
-    ? []
-    : fields.filter((field) => field.isDefault).map((field) => field.key);
+  // Sonnet 5.5 strict tools require every object property to be listed in `required`.
+  const required = fields.map((field) => field.key);
   return {
     name: LINE_ITEMS_TOOL_NAME,
     description: templateFields
-      ? "Save the field values found in the document."
-      : "Save every product row extracted from the attached document.",
+      ? "Save the field values found in the document. Use empty strings for fields that are not present."
+      : "Save every product row extracted from the attached document. Use empty strings for fields that are not present.",
+    strict: true,
     input_schema: {
       type: "object",
       additionalProperties: false,
@@ -68,7 +68,7 @@ const extractToolFor = (fields: CatalogField[], templateFields: boolean): Anthro
         items: {
           type: "array",
           description: templateFields
-            ? "One object for a single-record document, or one object per repeated row. Include a property whenever its value appears in the file."
+            ? "One object for a single-record document, or one object per repeated row. Include every field key; leave missing values empty."
             : "Products, materials, spares, or services listed in the document. Skip questionnaire rows and blank form fields.",
           items: {
             type: "object",
@@ -76,7 +76,7 @@ const extractToolFor = (fields: CatalogField[], templateFields: boolean): Anthro
             properties: Object.fromEntries(
               fields.map((field) => [field.key, extraFieldSchema(field)]),
             ),
-            ...(required.length ? { required } : {}),
+            required,
           },
         },
       },
@@ -334,10 +334,11 @@ export const extractLineItemsWithClaude = async (input: {
         {
           model: input.model,
           max_tokens: LINE_MAX_TOKENS,
-          temperature: 0,
+          // Sonnet 5.5: no temperature/sampling; lowest thinking without up-front delay.
+          thinking: { type: "between_tools" },
           system: templateFields ? TEMPLATE_SYSTEM_PROMPT : SYSTEM_PROMPT,
           tools: [extractToolFor(fieldDefs, templateFields)],
-          tool_choice: { type: "tool", name: LINE_ITEMS_TOOL_NAME },
+          tool_choice: { type: "auto" },
           messages: [{ role: "user", content }],
         },
         input.signal ? { signal: input.signal } : undefined,

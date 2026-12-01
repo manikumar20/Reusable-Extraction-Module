@@ -7,6 +7,7 @@ export type StagedFile = {
   originalName: string;
   mimeType: string;
   sizeBytes: number;
+  originalSizeBytes?: number | null;
   templateId: number | null;
   status: StagedStatus;
   documentId: number | null;
@@ -14,6 +15,9 @@ export type StagedFile = {
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokenCostUsd?: number | null;
 };
 
 const readError = async (response: Response) => {

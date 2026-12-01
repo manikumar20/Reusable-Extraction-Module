@@ -2,14 +2,16 @@ import type { SourceLocation } from "@/types";
 
 /** Boxes with usable percent coordinates (PDF / overlay adapters). */
 export const boxesForPage = (locations: SourceLocation[] | null | undefined, page: number) =>
-  (locations ?? []).filter(
-    (loc) =>
-      loc.page === page &&
+  (locations ?? []).filter((loc) => {
+    const locPage = typeof loc.page === "number" && loc.page > 0 ? loc.page : 1;
+    return (
+      locPage === page &&
       typeof loc.x === "number" &&
       typeof loc.y === "number" &&
       typeof loc.w === "number" &&
-      typeof loc.h === "number",
-  );
+      typeof loc.h === "number"
+    );
+  });
 
 export const primaryLocation = (locations: SourceLocation[] | null | undefined) =>
   locations?.find((loc) => typeof loc.page === "number") ?? null;

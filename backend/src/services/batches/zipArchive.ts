@@ -53,7 +53,11 @@ export const validateUploadFiles = (files: UploadedMemoryFile[]) => {
   }
 };
 
-/** Gzip the uploaded bytes. The caller stores that buffer in the database. */
+/**
+ * Compress upload bytes with zlib gzip (level 9).
+ * This is ExtractIQ's existing compression path — do not replace with a parallel 7z/disk pipeline.
+ * The caller holds the gzip in staged memory, then persists it on documents.file_data after extract.
+ */
 export const gzipUpload = async (file: UploadedMemoryFile) => {
   validateUploadFiles([file]);
   const originalName = safeEntryName(file.originalname);

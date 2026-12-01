@@ -4,13 +4,7 @@ import {
   lineFieldsForExtract,
   type CatalogField,
 } from "../shared/fields.js";
-import {
-  officePlainText,
-  pdfRowText,
-  sniffImageExtension,
-  splitPdfForVision,
-  textIsUsable,
-} from "../read/documentText.js";
+import { sniffImageExtension } from "../read/documentText.js";
 import {
   addTokenUsage,
   emptyTokenUsage,
@@ -32,6 +26,12 @@ import {
   MIN_CONTINUATION_CHARS,
   READ_SHARE,
 } from "../shared/constants.js";
+import { indexDecompressedDocument } from "../../../indexing/indexDocument.js";
+import {
+  fieldsFromCatalog,
+  formatRetrievedContext,
+  retrieveChunksForTemplate,
+} from "../../../indexing/retrieve.js";
 
 const extensionOf = (fileName: string) => {
   const dot = fileName.lastIndexOf(".");
@@ -56,17 +56,23 @@ export class ExtractionError extends Error {
 
 export type ExtractDocumentInput = {
   filePath: string;
-  /** Original file bytes held in memory. */
+  /** Original file bytes held in memory (already decompressed by the caller). */
   fileBuffer: Buffer;
   fileName: string;
   /** This app's Anthropic key. The module does not read the environment. */
   apiKey: string;
-  /** Line-item model, for example "claude-sonnet-4-5". */
+  /** Line-item model, for example "claude-sonnet-5-5". */
   recordModel: string;
   /** Catalogue line keys to extract (optionals). Empty / omitted means defaults only. Defaults always included. */
   lineKeys?: string[];
   /** Explicit optional line fields (catalogue or custom). Wins over lineKeys when provided. Defaults always included. */
   lineExtras?: CatalogField[];
+  /**
+   * Required for text documents: staged / document key for the searchable index.
+   * Claude receives only template-retrieved chunks — never the full raw document text.
+   */
+  stagedKey: string;
+  mimeType?: string;
   /** Abort in-flight Claude/PDF work when a newer job supersedes this one. */
   signal?: AbortSignal;
   /** Called with each batch of buy lines as soon as those objects are complete. */
@@ -87,8 +93,8 @@ export type ExtractDocumentResult = {
 };
 
 /**
- * Read one customer file and return its buy lines.
- * The caller sends the file. The module reads fields.ts and prompt.ts itself.
+ * Index-first extraction: decompress (caller) → index → retrieve by template → Claude.
+ * Full-document text is never sent to Claude.
  */
 export const extractDocument = async (
   input: ExtractDocumentInput,
@@ -100,6 +106,8 @@ export const extractDocument = async (
     recordModel,
     lineKeys,
     lineExtras,
+    stagedKey,
+    mimeType,
     signal,
     onRecords,
     onProgress,
@@ -111,18 +119,28 @@ export const extractDocument = async (
       "CLAUDE_NOT_CONFIGURED",
     );
   }
+  if (!stagedKey?.trim()) {
+    throw new ExtractionError(
+      500,
+      "Document index key is required for extraction.",
+      "INDEX_KEY_REQUIRED",
+    );
+  }
   if (signal?.aborted) {
     throw new ExtractionError(499, "Extraction was cancelled.", "JOB_CANCELLED");
   }
 
-  // No template → defaults only. Template keys/extras add optionals and custom fields.
-  const selectedOptionals = lineKeys?.length
-    ? byKeys(LINE_FIELDS, lineKeys).filter((field) => !field.isDefault)
-    : [];
-  const optionals = lineExtras ?? selectedOptionals;
-  const catalogKeys = new Set(LINE_FIELDS.map((field) => field.key));
-  const useTemplateFields = (lineExtras ?? []).some((field) => !catalogKeys.has(field.key));
-  const lineFields = useTemplateFields ? lineExtras! : lineFieldsForExtract(optionals);
+  // Template present → extract only those fields. No hardcoded defaults mixed in.
+  // No template → hardcoded DEFAULT_LINE_FIELDS only.
+  const templateFieldList = lineExtras?.length
+    ? lineExtras
+    : lineKeys?.length
+      ? byKeys(LINE_FIELDS, lineKeys)
+      : null;
+  const useTemplateFields = Boolean(templateFieldList?.length);
+  const lineFields = useTemplateFields
+    ? templateFieldList!
+    : lineFieldsForExtract([]);
   const usage = emptyTokenUsage();
   usage.model = recordModel;
 
@@ -137,46 +155,71 @@ export const extractDocument = async (
   const pathExt = extensionOf(fileName) || extensionOf(filePath);
   const imageExt = sniffImageExtension(fileName || filePath, buffer);
   const isImage = Boolean(imageExt);
-  const ext = isImage ? imageExt : pathExt;
+  const ext = isImage ? imageExt! : pathExt;
   await report(0);
 
-  // Images are vision-only — never run office/PDF text parsers on them.
-  let officeText = "";
+  let jobs: { buffer: Buffer; text: string; ext?: string }[] = [];
+
   if (isImage) {
-    officeText = "";
-  } else if (ext === ".txt") {
-    officeText = buffer.toString("utf8");
-  } else if (ext === ".pdf") {
+    // Pure images have no text layer — vision only (not a full-text dump).
+    await report(READ_SHARE);
+    jobs = [{ buffer, text: "" }];
+  } else {
+    // Mandatory index + template retrieval. No full-text fallback.
     try {
-      officeText = (
-        await pdfRowText(buffer, async (done, total) => {
-          await report((done / Math.max(total, 1)) * READ_SHARE);
-        })
-      ).text;
+      await indexDecompressedDocument({
+        stagedKey,
+        buffer,
+        fileName,
+        mimeType,
+        force: true,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/password/i.test(message)) {
         throw new ExtractionError(400, message, "PDF_PASSWORD_REQUIRED");
       }
-      throw error;
+      throw new ExtractionError(
+        422,
+        `Document indexing failed: ${message}`,
+        "INDEX_FAILED",
+      );
     }
-  } else {
-    officeText = await officePlainText(buffer, ext);
+    await report(READ_SHARE * 0.7);
+
+    const retrieved = await retrieveChunksForTemplate({
+      stagedKey,
+      fields: fieldsFromCatalog(lineFields),
+    });
+    const context = formatRetrievedContext(retrieved.chunks).trim();
+    if (!context) {
+      throw new ExtractionError(
+        422,
+        "No indexed content could be retrieved for this template. The document may be empty, scanned without a text layer, or unrelated to the selected fields.",
+        "INDEX_EMPTY",
+      );
+    }
+    await report(READ_SHARE);
+
+    jobs = chunkPlainText(
+      context,
+      chunkCharsFor(useTemplateFields ? lineFields.length : 0),
+    ).map((text) => ({
+      buffer,
+      text,
+    }));
+
+    // Scanned PDFs with zero indexable text never reach here (INDEX_EMPTY).
+    // Do not send raw PDF base64 as a substitute for indexing.
+    if (!jobs.length) {
+      throw new ExtractionError(
+        422,
+        "Indexed retrieval produced no extractable chunks.",
+        "INDEX_EMPTY",
+      );
+    }
   }
-  if (ext !== ".pdf") await report(READ_SHARE);
-  const sendText = !isImage && (ext !== ".pdf" || textIsUsable(officeText));
-  // Chunk size depends on optional count only — defaults always come along.
-  const jobs = isImage
-    ? [{ buffer, text: "" }]
-    : sendText
-      ? chunkPlainText(officeText, chunkCharsFor(optionals.length)).map(
-          (text) => ({ buffer, text }),
-        )
-      : (await splitPdfForVision(buffer)).map((part) => ({
-          buffer: part.buffer,
-          text: "",
-          ext: part.ext,
-        }));
+
   const workShare = 100 - READ_SHARE;
   const done = jobs.map(() => 0);
   const publish = async () => {
@@ -221,8 +264,6 @@ export const extractDocument = async (
       onBatch: persistFor(index),
     });
     addTokenUsage(usage, result.usage);
-    // Only continue when Claude hit the output cap — do not binary-split empty
-    // results (that caused many slow follow-up calls on large PDFs with no lines).
     if (result.stopReason !== "max_tokens" || depth >= MAX_CONTINUATION_DEPTH) return;
     const tail = tailAfterLastItem(piece.text, result.items, LINE_IDENTITY_KEY);
     if (

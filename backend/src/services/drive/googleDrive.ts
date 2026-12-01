@@ -179,16 +179,27 @@ const mapDriveError = (status: number, payload: unknown) => {
   return { message, code, status: status === 404 ? HTTP_STATUS.NOT_FOUND : HTTP_STATUS.BAD_GATEWAY };
 };
 
+type DriveAuth =
+  | { mode: "apiKey"; apiKey: string }
+  | { mode: "oauth"; accessToken: string };
+
 const driveFetch = async (
   path: string,
-  apiKey: string,
+  auth: DriveAuth | string,
   init?: RequestInit & { resourceId?: string; resourceKey?: string; resourcePairs?: string[] },
 ) => {
+  const resolved: DriveAuth =
+    typeof auth === "string" ? { mode: "apiKey", apiKey: auth } : auth;
   const separator = path.includes("?") ? "&" : "?";
-  const response = await fetch(`${DRIVE_API}${path}${separator}key=${encodeURIComponent(apiKey)}`, {
+  const url =
+    resolved.mode === "apiKey"
+      ? `${DRIVE_API}${path}${separator}key=${encodeURIComponent(resolved.apiKey)}`
+      : `${DRIVE_API}${path}`;
+  const response = await fetch(url, {
     ...init,
     headers: {
       Accept: "application/json",
+      ...(resolved.mode === "oauth" ? { Authorization: `Bearer ${resolved.accessToken}` } : {}),
       ...(init?.resourcePairs
         ? resourceHeaders(init.resourcePairs)
         : resourceHeaders(init?.resourceId || "", init?.resourceKey)),
@@ -204,6 +215,13 @@ const driveFetch = async (
     payload = null;
   }
   const mapped = mapDriveError(response.status, payload);
+  if (resolved.mode === "oauth" && (response.status === 401 || response.status === 403)) {
+    throw AppError(
+      HTTP_STATUS.FORBIDDEN,
+      "That Google Drive link is not accessible with your connected Google account. Open the link while signed in, or use a link shared with you.",
+      { code: "DRIVE_FORBIDDEN" },
+    );
+  }
   throw AppError(mapped.status, mapped.message, { code: mapped.code });
 };
 
@@ -287,7 +305,7 @@ const describeUnsupported = (mimeType: string, name: string) => {
 
 const collectFolderFiles = async (
   folderId: string,
-  apiKey: string,
+  auth: DriveAuth | string,
   resourceKeys: string[],
   depth: number,
   seen: Set<string>,
@@ -299,14 +317,14 @@ const collectFolderFiles = async (
 
   let pageToken: string | undefined;
   do {
-    const page = await listFolderPage(folderId, apiKey, resourceKeys, pageToken);
+    const page = await listFolderPage(folderId, auth, resourceKeys, pageToken);
     for (const row of page.files ?? []) {
       if (!row.id || !row.mimeType || !row.name) continue;
       if (row.mimeType === GOOGLE_FOLDER) {
         skipped.push(describeUnsupported(row.mimeType, row.name));
         const childKeys = [...resourceKeys];
         if (row.resourceKey) childKeys.push(`${row.id}/${row.resourceKey}`);
-        const nested = await collectFolderFiles(row.id, apiKey, childKeys, depth + 1, seen);
+        const nested = await collectFolderFiles(row.id, auth, childKeys, depth + 1, seen);
         files.push(...nested.files);
         skipped.push(...nested.skipped);
         continue;
@@ -321,8 +339,9 @@ const collectFolderFiles = async (
   return { files, skipped };
 };
 
-export const listDriveFiles = async (
+const listDriveFilesWithAuth = async (
   url: string,
+  auth: DriveAuth,
 ): Promise<{ kind: "file" | "folder"; id: string; files: DriveListedFile[] }> => {
   const parsed = parseDriveUrl(url);
   if (!parsed) {
@@ -331,16 +350,15 @@ export const listDriveFiles = async (
     });
   }
 
-  const apiKey = requireApiKey();
   const rootKeys = parsed.resourceKey ? [`${parsed.id}/${parsed.resourceKey}`] : [];
 
   if (parsed.kind === "file") {
-    const meta = await getMeta(parsed.id, apiKey, parsed.resourceKey);
+    const meta = await getMeta(parsed.id, auth, parsed.resourceKey);
     if (meta.mimeType === GOOGLE_FOLDER) {
       const folderUrl = parsed.resourceKey
         ? `https://drive.google.com/drive/folders/${parsed.id}?resourcekey=${parsed.resourceKey}`
         : `https://drive.google.com/drive/folders/${parsed.id}`;
-      return listDriveFiles(folderUrl);
+      return listDriveFilesWithAuth(folderUrl, auth);
     }
     const listed = toListedFile(meta, parsed.resourceKey);
     if (!listed) {
@@ -353,7 +371,7 @@ export const listDriveFiles = async (
     return { kind: "file" as const, id: parsed.id, files: [listed] };
   }
 
-  const { files, skipped } = await collectFolderFiles(parsed.id, apiKey, rootKeys, 0, new Set());
+  const { files, skipped } = await collectFolderFiles(parsed.id, auth, rootKeys, 0, new Set());
 
   if (!files.length) {
     const sample = [...new Set(skipped)].slice(0, 4).join("; ");
@@ -369,9 +387,12 @@ export const listDriveFiles = async (
   return { kind: "folder" as const, id: parsed.id, files };
 };
 
-export const downloadDriveFile = async (fileId: string, resourceKey?: string) => {
-  const apiKey = requireApiKey();
-  const meta = await getMeta(fileId, apiKey, resourceKey);
+const downloadDriveFileWithAuth = async (
+  fileId: string,
+  auth: DriveAuth,
+  resourceKey?: string,
+) => {
+  const meta = await getMeta(fileId, auth, resourceKey);
   const listed = toListedFile(meta, resourceKey || meta.resourceKey);
   if (!listed) {
     throw AppError(
@@ -387,12 +408,12 @@ export const downloadDriveFile = async (fileId: string, resourceKey?: string) =>
   const response = exportSpec
     ? await driveFetch(
         `/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(exportSpec.mimeType)}`,
-        apiKey,
+        auth,
         { resourceId: fileId, resourceKey: effectiveKey },
       )
     : await driveFetch(
         `/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-        apiKey,
+        auth,
         { resourceId: fileId, resourceKey: effectiveKey },
       );
 
@@ -404,3 +425,21 @@ export const downloadDriveFile = async (fileId: string, resourceKey?: string) =>
     buffer,
   };
 };
+
+export const listDriveFiles = async (
+  url: string,
+): Promise<{ kind: "file" | "folder"; id: string; files: DriveListedFile[] }> =>
+  listDriveFilesWithAuth(url, { mode: "apiKey", apiKey: requireApiKey() });
+
+export const downloadDriveFile = async (fileId: string, resourceKey?: string) =>
+  downloadDriveFileWithAuth(fileId, { mode: "apiKey", apiKey: requireApiKey() }, resourceKey);
+
+/** List/download using a connected Google account (OAuth access token). */
+export const listDriveFilesWithAccessToken = async (url: string, accessToken: string) =>
+  listDriveFilesWithAuth(url, { mode: "oauth", accessToken });
+
+export const downloadDriveFileWithAccessToken = async (
+  fileId: string,
+  accessToken: string,
+  resourceKey?: string,
+) => downloadDriveFileWithAuth(fileId, { mode: "oauth", accessToken }, resourceKey);

@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ExtractIQ — Detailed Project Feature Report</title>
+  <style>
+    @page { size: A4; margin: 18mm 16mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Segoe UI", Calibri, Arial, sans-serif;
+      color: #0f172a;
+      line-height: 1.45;
+      font-size: 10.5pt;
+      margin: 0;
+      padding: 0;
+    }
+    h1 {
+      font-size: 22pt;
+      margin: 0 0 6px;
+      color: #0b3d91;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      font-size: 13.5pt;
+      color: #0b3d91;
+      border-bottom: 1.5px solid #cbd5e1;
+      padding-bottom: 4px;
+      margin: 22px 0 10px;
+      page-break-after: avoid;
+    }
+    h3 {
+      font-size: 11.5pt;
+      color: #1e3a5f;
+      margin: 14px 0 6px;
+      page-break-after: avoid;
+    }
+    p { margin: 0 0 8px; }
+    ul, ol { margin: 0 0 10px; padding-left: 18px; }
+    li { margin-bottom: 3px; }
+    .meta {
+      color: #475569;
+      font-size: 9.5pt;
+      margin-bottom: 16px;
+    }
+    .meta strong { color: #0f172a; }
+    .cover {
+      border: 1px solid #cbd5e1;
+      background: linear-gradient(135deg, #f8fafc, #e8eef7);
+      padding: 18px 20px;
+      border-radius: 8px;
+      margin-bottom: 18px;
+    }
+    .badge {
+      display: inline-block;
+      background: #0b3d91;
+      color: #fff;
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0 14px;
+      font-size: 9.5pt;
+      page-break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #e8eef7;
+      color: #0b3d91;
+      font-weight: 700;
+    }
+    tr:nth-child(even) td { background: #f8fafc; }
+    code, .mono {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 9pt;
+      background: #f1f5f9;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    .note {
+      background: #fffbeb;
+      border-left: 3px solid #f59e0b;
+      padding: 8px 10px;
+      margin: 10px 0;
+      font-size: 9.5pt;
+    }
+    .toc a { color: #0b3d91; text-decoration: none; }
+    .toc li { margin-bottom: 4px; }
+    .footer-note {
+      margin-top: 28px;
+      padding-top: 10px;
+      border-top: 1px solid #cbd5e1;
+      color: #64748b;
+      font-size: 8.5pt;
+    }
+    .flow {
+      font-family: Consolas, monospace;
+      font-size: 9pt;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      border-radius: 6px;
+      white-space: pre-wrap;
+      margin: 8px 0 12px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="cover">
+    <div class="badge">ExtractIQ</div>
+    <h1>Detailed Project Feature Report</h1>
+    <p class="meta">
+      <strong>Product:</strong> ExtractIQ (Reusable Extraction Module)<br />
+      <strong>Workspace:</strong> Reusable Extraction module (backend + frontend)<br />
+      <strong>Report date:</strong> 24 November 2026<br />
+      <strong>Default API:</strong> http://127.0.0.1:8787 &nbsp;|&nbsp;
+      <strong>Default Web:</strong> http://localhost:5173
+    </p>
+    <p>
+      ExtractIQ is a full-stack document intelligence platform that ingests customer files,
+      extracts structured business fields with Anthropic Claude, lets reviewers verify every
+      value against a live left-panel source preview, and stores confirmed results in a
+      PostgreSQL documents library.
+    </p>
+  </div>
+
+  <h2>1. Table of contents</h2>
+  <ol class="toc">
+    <li>Executive summary</li>
+    <li>System architecture</li>
+    <li>User-facing modules</li>
+    <li>End-to-end extraction workflow</li>
+    <li>Document intake &amp; cloud connectors</li>
+    <li>AI extraction engine</li>
+    <li>Templates &amp; field catalog</li>
+    <li>Review UI &amp; left-panel document viewers</li>
+    <li>Source mapping &amp; highlight verification</li>
+    <li>Excel-native preview</li>
+    <li>Documents library &amp; persistence</li>
+    <li>Authentication &amp; security</li>
+    <li>Backend API catalogue</li>
+    <li>Database schema</li>
+    <li>Technology stack &amp; libraries</li>
+    <li>Local development &amp; operations</li>
+    <li>Design principles &amp; constraints</li>
+  </ol>
+
+  <h2>2. Executive summary</h2>
+  <p>
+    ExtractIQ replaces manual keying of values from RFQs, invoices, datasheets, and similar
+    documents. Operators upload or pull files, choose a template, run extraction, then review
+    fields side-by-side with the original file. Each extracted field can be traced to a page
+    box (PDF), a text span (DOCX/plain text), or a worksheet cell (Excel). After approval,
+    results are published into the Documents library with the original file bytes retained.
+  </p>
+  <ul>
+    <li><strong>Frontend:</strong> React 19 + Vite + TypeScript + Tailwind CSS</li>
+    <li><strong>Backend:</strong> Node.js (Express) + TypeScript + PostgreSQL</li>
+    <li><strong>AI:</strong> Anthropic Claude via official SDK</li>
+    <li><strong>Integrations:</strong> Google Drive, Microsoft OneDrive / Graph</li>
+  </ul>
+
+  <h2>3. System architecture</h2>
+  <div class="flow">Browser (React SPA)
+    │  REST + JWT
+    ▼
+Express API  (/api/*)
+    ├── Auth / Users
+    ├── Templates
+    ├── Extract jobs + Batches
+    ├── Documents library
+    ├── OneDrive + Google Drive
+    └── Source mapping (post-extract)
+         │
+         ├── PostgreSQL (metadata, fields, gzipped files)
+         └── Anthropic Claude (extraction only)</div>
+  <p>
+    The API is CORS-restricted to configured origins. Request bodies are limited (JSON ~2&nbsp;MB);
+    document uploads use Multer. File binaries are gzipped and stored with document rows;
+    files enter the permanent library only after successful extraction and explicit save/publish.
+  </p>
+
+  <h2>4. User-facing modules</h2>
+  <table>
+    <thead>
+      <tr><th>Module</th><th>Route</th><th>Purpose</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Extract / Review</td>
+        <td><code>/</code></td>
+        <td>Upload queue, pick template, run Claude extraction, review fields with live preview</td>
+      </tr>
+      <tr>
+        <td>Documents</td>
+        <td><code>/documents</code></td>
+        <td>Browse saved extractions, inspect fields, re-open source verification</td>
+      </tr>
+      <tr>
+        <td>Templates</td>
+        <td><code>/templates</code></td>
+        <td>List, activate, and manage extraction templates</td>
+      </tr>
+      <tr>
+        <td>Template builder</td>
+        <td><code>/templates/new</code>, <code>/templates/:id/edit</code></td>
+        <td>Define header + line schemas; sample document runs; field suggestions</td>
+      </tr>
+      <tr>
+        <td>Profile</td>
+        <td><code>/profile</code></td>
+        <td>Account details for the signed-in user</td>
+      </tr>
+      <tr>
+        <td>Login</td>
+        <td><code>/login</code></td>
+        <td>Public auth screen (JWT session)</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    The app shell provides a collapsible sidebar (brand mark “EQ”), navigation links, light/dark
+    theme persistence, and auth-gated routing (<code>AuthGuard</code> / <code>PublicOnly</code>).
+  </p>
+
+  <h2>5. End-to-end extraction workflow</h2>
+  <ol>
+    <li><strong>Intake:</strong> User adds files locally, via ZIP, Google Drive, or OneDrive.</li>
+    <li><strong>Queue:</strong> Files appear in the extract queue with template assignment.</li>
+    <li><strong>Run:</strong> Backend creates a job, reads document text/structure, calls Claude in phases
+      (<code>reading</code> → <code>lines</code> → <code>header</code> → <code>done</code> / <code>error</code>).</li>
+    <li><strong>Map sources:</strong> After Claude returns values, adapters locate each value in the
+      original bytes and attach <code>sourceLocation</code> metadata (no Claude call).</li>
+    <li><strong>Review:</strong> UI hydrates a staged review session. Left pane shows the file;
+      right pane lists fields. Clicking a field scrolls/highlights the source.</li>
+    <li><strong>Edit / accept / flag:</strong> Operators correct values; optional per-field persistence.</li>
+    <li><strong>Save:</strong> Confirmed documents are published into the Documents library
+      (<code>in_library</code>). Unsaved staged work does not appear as library documents.</li>
+    <li><strong>Export:</strong> Results can be downloaded as JSON, CSV, or Excel XML from review.</li>
+  </ol>
+  <div class="note">
+    <strong>Stuck processing:</strong> Staged jobs that remain “running” beyond a short stale window
+    (configured around 30 seconds) are auto-reset so the queue does not hang.
+  </div>
+
+  <h2>6. Document intake &amp; cloud connectors</h2>
+  <h3>6.1 Local &amp; archive upload</h3>
+  <ul>
+    <li>Multipart upload via Multer on extract/batch endpoints.</li>
+    <li>ZIP / archive unpacking with JSZip and 7zip-bin where needed.</li>
+    <li>Staged store holds gzipped temporary files until extraction succeeds.</li>
+  </ul>
+  <h3>6.2 Google Drive</h3>
+  <ul>
+    <li>API key–based listing and download helpers under <code>/api/extract/drive/*</code>.</li>
+    <li>Configured via <code>GOOGLE_DRIVE_API_KEY</code> / <code>GOOGLE_API_KEY</code> in <code>config/.env</code>.</li>
+  </ul>
+  <h3>6.3 Microsoft OneDrive</h3>
+  <ul>
+    <li>OAuth connect flow: auth URL → Microsoft redirect → <code>/api/onedrive/callback</code>.</li>
+    <li>Connected account status, disconnect, list files, download by id.</li>
+    <li>Share-link listing for shared folders/files.</li>
+    <li>Requires Azure app registration values: client id/secret, tenant, redirect URIs.</li>
+  </ul>
+  <h3>6.4 Supported file families (intake + preview)</h3>
+  <table>
+    <thead>
+      <tr><th>Family</th><th>Examples</th><th>Notes</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>PDF</td><td>.pdf</td><td>Primary path for page-based highlight boxes</td></tr>
+      <tr><td>Word</td><td>.docx (.doc best-effort)</td><td>Native Word layout preview via docx-preview</td></tr>
+      <tr><td>Excel</td><td>.xlsx, .xlsm, .xls</td><td>Native grid preview; SheetJS fallback for legacy .xls</td></tr>
+      <tr><td>Images</td><td>png, jpg, gif, webp, bmp</td><td>Simple image viewer + overlay when boxes exist</td></tr>
+      <tr><td>Text-like</td><td>txt, csv, tsv, json, xml, md, html</td><td>Plain-text preview with mark ranges</td></tr>
+      <tr><td>Archives</td><td>zip / related</td><td>Expanded into individual extractable files</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7. AI extraction engine</h2>
+  <ul>
+    <li><strong>Provider:</strong> Anthropic Claude (<code>@anthropic-ai/sdk</code>).</li>
+    <li><strong>Template-driven:</strong> Header fields (document-level) and repeating line-item fields.</li>
+    <li><strong>Phased job model:</strong> Progress and SSE/subscription-style job updates for the UI.</li>
+    <li><strong>Chunking &amp; limiting:</strong> Large documents are processed in controlled chunks with concurrency limits.</li>
+    <li><strong>Token usage:</strong> Input/output token counts stored on the job for visibility.</li>
+    <li><strong>Frontend slot queue:</strong> Prevents overlapping extract runs from flooding the API.</li>
+    <li><strong>Catalog endpoint:</strong> <code>GET /api/extract/catalog</code> exposes field definitions for the UI.</li>
+  </ul>
+  <p>
+    Claude produces structured values only. Source coordinates are computed afterward by the
+    source-mapping layer so mapping improvements do not require re-calling the model.
+  </p>
+
+  <h2>8. Templates &amp; field catalog</h2>
+  <ul>
+    <li>Templates define which fields Claude should extract and how they are typed/labelled.</li>
+    <li>A default template is ensured on API startup.</li>
+    <li>Users can set an <strong>active</strong> template for extract sessions.</li>
+    <li>Template builder supports schema editing, sample documents, and AI field suggestions.</li>
+    <li>Sample runs help validate a template against a known file before production use.</li>
+  </ul>
+
+  <h2>9. Review UI &amp; left-panel document viewers</h2>
+  <p>
+    The review experience lives primarily in <code>Results.tsx</code>. The left pane is labelled
+    “Document viewer”; the right pane lists review items (header, lines, custom fields) with
+    accept/flag/edit controls.
+  </p>
+  <table>
+    <thead>
+      <tr><th>previewKind</th><th>Implementation</th><th>Capabilities</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>pdf</td>
+        <td>react-pdf (<code>Document</code>/<code>Page</code>) + pdfjs-dist; object/iframe fallback</td>
+        <td>Multi-page scroll, zoom, page indicator, percent-box highlights</td>
+      </tr>
+      <tr>
+        <td>docx</td>
+        <td>docx-preview <code>renderAsync</code> into a styled host</td>
+        <td>Native Word page layout, zoom, DOM text highlighting</td>
+      </tr>
+      <tr>
+        <td>excel</td>
+        <td>Custom <code>ExcelPreview</code> (ExcelJS + SheetJS)</td>
+        <td>Sheets, A1 grid, zoom, search, selection, cell source highlight</td>
+      </tr>
+      <tr>
+        <td>image</td>
+        <td>HTML <code>&lt;img&gt;</code></td>
+        <td>Fit width + optional overlay boxes</td>
+      </tr>
+      <tr>
+        <td>text</td>
+        <td><code>&lt;pre&gt;</code> with mark ranges</td>
+        <td>Offset/quote-based highlighting</td>
+      </tr>
+      <tr>
+        <td>none</td>
+        <td>Placeholder card</td>
+        <td>Values still reviewable on the right</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Overlay highlighting for PDF/image uses <code>SourceHighlightLayer</code>. DOCX uses needle-based
+    DOM marking; Excel jumps to sheet + cell coordinates.
+  </p>
+
+  <h2>10. Source mapping &amp; highlight verification</h2>
+  <p>
+    Module: <code>backend/src/services/sourceMapping</code>. Adapters are tried in order:
+    PDF → Excel → Office → Image → Text.
+  </p>
+  <table>
+    <thead>
+      <tr><th>Adapter</th><th>What it extracts</th><th>Location fields</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>pdf</td>
+        <td>Text spans with page geometry</td>
+        <td>page, x, y, w, h, quote, confidence</td>
+      </tr>
+      <tr>
+        <td>excel</td>
+        <td>Non-empty cells via SheetJS</td>
+        <td>sheet, cell (A1), row, col, page(=sheet index), quote</td>
+      </tr>
+      <tr>
+        <td>office</td>
+        <td>Plain text from Word/other Office (Excel excluded)</td>
+        <td>page + text offsets / approximate boxes</td>
+      </tr>
+      <tr>
+        <td>image / text</td>
+        <td>Fallback text or OCR-less handling</td>
+        <td>quote / offsets when available</td>
+      </tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><code>locateValueInSpans</code> matches extracted values with exact/normalized confidence.</li>
+    <li>Multi-line enriching joins nearby PDF spans; <strong>skipped for Excel</strong> so sheet/cell coords stay intact.</li>
+    <li>Locations attach onto each line’s field keys and persist as JSON on extracted fields.</li>
+    <li><code>ensureSourceLocationsForDocument</code> can remap older documents when matcher generation bumps.</li>
+  </ul>
+  <p>
+    Frontend helpers in <code>sourceHighlight.ts</code> decide whether a location is mappable
+    (boxes, offsets, quotes, or Excel sheet/cell/row/col) and drive scroll-to-source behavior.
+  </p>
+
+  <h2>11. Excel-native preview (detail)</h2>
+  <h3>11.1 Library decision</h3>
+  <ul>
+    <li><strong>Chosen:</strong> ExcelJS (Apache-2.0) for OOXML formatting + custom virtualized grid; SheetJS for .xls / fallback.</li>
+    <li><strong>Avoided:</strong> Handsontable (commercial), AG Grid Enterprise spreadsheet features, heavy Univer import path.</li>
+    <li><strong>Constraint:</strong> View-only — no editing of the original workbook; no conversion to PDF/images.</li>
+  </ul>
+  <h3>11.2 Viewer capabilities</h3>
+  <ul>
+    <li>Worksheet tabs with navigation</li>
+    <li>Column letters (A, B, C…) and row numbers; sticky corner/headers while scrolling</li>
+    <li>Cell borders, alignment, fonts, fills, merges, approximate column widths / row heights</li>
+    <li>Horizontal + vertical scrolling with row/column virtualization (caps for very large sheets)</li>
+    <li>Zoom controls and in-sheet search</li>
+    <li>Cell selection with formula-bar-style value inspection</li>
+    <li>Source highlight for one or many cells; auto sheet switch + scroll-into-view on field click</li>
+  </ul>
+
+  <h2>12. Documents library &amp; persistence</h2>
+  <ul>
+    <li>Documents store file name, type, MIME, status, template linkage, and gzipped bytes.</li>
+    <li>Extracted fields store name/key/value, data type, source tag, and optional source locations.</li>
+    <li>Publish API moves staged/successful extractions into the visible library.</li>
+    <li>Inspect/edit/delete field endpoints support post-save corrections.</li>
+    <li>File download endpoint returns original bytes for re-preview.</li>
+  </ul>
+
+  <h2>13. Authentication &amp; security</h2>
+  <ul>
+    <li>JWT bearer authentication (<code>JWT_SECRET</code>, configurable expiry).</li>
+    <li>Password hashing with bcryptjs; startup can seed a default user and migrate legacy hashes.</li>
+    <li>Protected routes use <code>requireAuth</code> middleware; login/register validated with Zod.</li>
+    <li>CORS allowlist from <code>CORS_ORIGIN</code>; <code>X-Powered-By</code> disabled; API responses marked no-store.</li>
+    <li>Secrets live only in <code>backend/config/.env</code> (never committed examples as runtime source).</li>
+  </ul>
+
+  <h2>14. Backend API catalogue</h2>
+  <p>All routes are mounted under <code>/api</code>.</p>
+  <table>
+    <thead>
+      <tr><th>Area</th><th>Key endpoints</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Health</td>
+        <td><code>GET /health</code></td>
+      </tr>
+      <tr>
+        <td>Auth</td>
+        <td>register, <code>POST /auth/login</code>, logout, <code>GET /auth/me</code>, profile update</td>
+      </tr>
+      <tr>
+        <td>Extract</td>
+        <td>config, catalog, create job (multipart), get job, subscribe/progress, Drive list/download</td>
+      </tr>
+      <tr>
+        <td>Batches</td>
+        <td>list, create/upload, get status, start extract, delete</td>
+      </tr>
+      <tr>
+        <td>Documents</td>
+        <td>list, save/publish, get fields, get file, create/patch/delete fields, delete document</td>
+      </tr>
+      <tr>
+        <td>Templates</td>
+        <td>CRUD, active template get/set/clear, sample document, suggest fields, sample run</td>
+      </tr>
+      <tr>
+        <td>OneDrive</td>
+        <td>auth-url, callback, status, disconnect, list files, download, share/list</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>15. Database schema</h2>
+  <p>Base schema files in <code>backend/config/schema/</code> (applied via <code>npm run db:init</code>):</p>
+  <table>
+    <thead>
+      <tr><th>File</th><th>Responsibility</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>01_documents.sql</td><td>Documents metadata + stored file bytes</td></tr>
+      <tr><td>02_templates.sql</td><td>Extraction templates</td></tr>
+      <tr><td>03_template_documents.sql</td><td>Template sample/document links</td></tr>
+      <tr><td>04_document_extractions.sql</td><td>Extracted fields + source_location JSON</td></tr>
+      <tr><td>05_users.sql</td><td>Application users</td></tr>
+      <tr><td>06_extraction_batches.sql</td><td>Batch jobs / queue state</td></tr>
+      <tr><td>07_onedrive_connections.sql</td><td>Connected OneDrive OAuth tokens</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Incremental SQL migrations live under <code>config/migrations/</code> and run on API startup
+    (<code>runMigrations</code>). Full schema re-apply is <em>not</em> part of every
+    <code>npm run dev</code> (aligned with RFQ Automation: migrate on boot, init separately).
+  </p>
+
+  <h2>16. Technology stack &amp; libraries</h2>
+  <h3>16.1 Frontend dependencies (selected)</h3>
+  <table>
+    <thead><tr><th>Package</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td>react / react-dom 19</td><td>UI runtime</td></tr>
+      <tr><td>react-router-dom 7</td><td>SPA routing</td></tr>
+      <tr><td>vite 7 + TypeScript</td><td>Build &amp; DX</td></tr>
+      <tr><td>tailwindcss 4</td><td>Styling</td></tr>
+      <tr><td>axios</td><td>HTTP client</td></tr>
+      <tr><td>react-pdf + pdfjs-dist</td><td>PDF canvas preview</td></tr>
+      <tr><td>docx-preview</td><td>Word preview</td></tr>
+      <tr><td>exceljs + xlsx</td><td>Excel parse for native preview</td></tr>
+      <tr><td>lucide-react / @iconify/react</td><td>Icons</td></tr>
+    </tbody>
+  </table>
+  <h3>16.2 Backend dependencies (selected)</h3>
+  <table>
+    <thead><tr><th>Package</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td>express</td><td>HTTP API</td></tr>
+      <tr><td>pg</td><td>PostgreSQL</td></tr>
+      <tr><td>@anthropic-ai/sdk</td><td>Claude extraction</td></tr>
+      <tr><td>zod</td><td>Request validation</td></tr>
+      <tr><td>multer</td><td>Uploads</td></tr>
+      <tr><td>jsonwebtoken + bcryptjs</td><td>Auth</td></tr>
+      <tr><td>unpdf / pdf-lib / @napi-rs/canvas</td><td>PDF text &amp; processing</td></tr>
+      <tr><td>word-extractor</td><td>Legacy Word text</td></tr>
+      <tr><td>xlsx</td><td>Spreadsheet text + Excel source spans</td></tr>
+      <tr><td>jszip / 7zip-bin</td><td>Archives</td></tr>
+      <tr><td>@azure/identity + Graph helpers</td><td>OneDrive / Microsoft auth</td></tr>
+    </tbody>
+  </table>
+
+  <h2>17. Local development &amp; operations</h2>
+  <div class="flow"># First-time database
+npm run db:init --prefix backend
+
+# API (watches src/server.ts)
+npm run dev --prefix backend
+# → Extraction API listening on http://127.0.0.1:8787
+
+# Web UI
+npm run dev --prefix frontend
+
+# From workspace root
+npm run install:all
+npm run typecheck</div>
+  <ul>
+    <li><code>db:init</code> — create database (if needed) + apply base schema + migrations.</li>
+    <li><code>npm run dev</code> (API) — connect, run pending migrations, seed defaults, listen. Does not reprint full schema apply checklist.</li>
+    <li>Required env (examples): <code>NODE_ENV</code>, <code>PORT</code>, <code>CORS_ORIGIN</code>, <code>DATABASE_URL</code>, <code>JWT_SECRET</code>, <code>JWT_EXPIRES_IN</code>, Anthropic key, optional Drive/OneDrive keys.</li>
+  </ul>
+
+  <h2>18. Design principles &amp; constraints</h2>
+  <ul>
+    <li>Preview is for <strong>viewing and source verification</strong>, not editing original files.</li>
+    <li>Do not convert Excel workbooks into PDFs or static images for preview.</li>
+    <li>Keep PDF, DOCX, image, and text preview implementations independent of the Excel grid.</li>
+    <li>Source mapping must not alter Claude’s extracted values — only attach locations.</li>
+    <li>Staged uploads remain unpublished until extraction succeeds and the user saves to Documents.</li>
+    <li>Prefer open/permissive libraries for spreadsheet viewing; verify licensing before adding grid vendors.</li>
+    <li>Responsive review layout: dual pane on large screens, stacked on small screens.</li>
+  </ul>
+
+  <h2>19. Feature checklist (quick reference)</h2>
+  <table>
+    <thead><tr><th>Feature</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>JWT login / profile</td><td>Integrated</td></tr>
+      <tr><td>Template CRUD + active template</td><td>Integrated</td></tr>
+      <tr><td>Claude header + line extraction</td><td>Integrated</td></tr>
+      <tr><td>Batch / queue extraction</td><td>Integrated</td></tr>
+      <tr><td>Google Drive intake</td><td>Integrated</td></tr>
+      <tr><td>OneDrive OAuth intake</td><td>Integrated</td></tr>
+      <tr><td>PDF preview + box highlights</td><td>Integrated</td></tr>
+      <tr><td>DOCX preview + text highlights</td><td>Integrated</td></tr>
+      <tr><td>Excel native preview + cell highlights</td><td>Integrated</td></tr>
+      <tr><td>Image / text preview</td><td>Integrated</td></tr>
+      <tr><td>Source location persistence + remap</td><td>Integrated</td></tr>
+      <tr><td>Documents library publish/save</td><td>Integrated</td></tr>
+      <tr><td>Export JSON / CSV / Excel</td><td>Integrated</td></tr>
+      <tr><td>Light/dark theme</td><td>Integrated</td></tr>
+      <tr><td>Health endpoint</td><td>Integrated</td></tr>
+      <tr><td>RFQ-style quiet API boot (migrate, no schema spam)</td><td>Integrated</td></tr>
+    </tbody>
+  </table>
+
+  <div class="footer-note">
+    Generated for ExtractIQ / Reusable Extraction Module — detailed project feature report.
+    This document describes the codebase capabilities as of the report date. Runtime behaviour
+    also depends on environment configuration (Anthropic, PostgreSQL, Drive, OneDrive).
+  </div>
+
+</body>
+</html>

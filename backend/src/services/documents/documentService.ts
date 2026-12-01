@@ -16,7 +16,7 @@ import { mapExtractedSources } from "../sourceMapping/index.js";
 /** Avoid re-parsing the same PDF on every Inspect poll after a remap attempt. */
 const remappedDocumentIds = new Set<number>();
 /** Bump when matcher heuristics change so existing docs get one fresh remap. */
-const REMAP_GENERATION = 4;
+const REMAP_GENERATION = 5;
 const remappedGeneration = new Map<number, number>();
 
 export const listDocumentsForApi = async () => {

@@ -121,7 +121,8 @@ export class ExtractionSlotQueue {
     for (const item of items) {
       if (!this.scheduled.has(item.id)) continue;
       if (item.permanentlyFailed) continue;
-      if (item.status !== "ready") continue;
+      // Ready for first run / auto-retry; error allowed briefly while requeue state catches up.
+      if (item.status !== "ready" && item.status !== "error") continue;
       if (!item.file && !item.stagedId) continue;
       if (this.active.has(item.id) || this.starting.has(item.id)) continue;
       const attempts = this.attempts.get(item.id) ?? 0;

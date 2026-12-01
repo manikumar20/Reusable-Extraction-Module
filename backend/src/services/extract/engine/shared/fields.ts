@@ -5,12 +5,12 @@
  * Edit keys, labels, descriptions, or isDefault here only — the Claude tool
  * schema, prompts, and Results columns are derived from this list.
  *
- * - isDefault: always extracted and always shown when no template is selected
+ * - isDefault: used only when no template is selected (hardcoded default extract set)
  * - identity: used to merge/dedupe streamed rows (typically the line number)
  * - description: what Claude reads for that field in the tool schema
  *
- * A template selects which non-default keys to extract. With no template,
- * only the default line fields are extracted.
+ * With a template: extract exactly the template fields (no forced defaults).
+ * With no template: only the default line fields are extracted.
  */
 
 import {
@@ -230,11 +230,11 @@ export const LINE_IDENTITY_KEY =
   "line_no";
 
 /**
- * Fields Claude should extract for a job: defaults plus selected optionals.
- * Custom extras (non-catalog) are appended as-is.
+ * Default extract set when no template is selected.
+ * Template jobs pass their own field list and must not call this to merge defaults.
  */
 export const lineFieldsForExtract = (
-  optionals: CatalogField[] = OPTIONAL_LINE_FIELDS,
+  optionals: CatalogField[] = [],
 ): CatalogField[] => {
   const seen = new Set(DEFAULT_LINE_FIELDS.map((field) => field.key));
   return [

@@ -30,6 +30,7 @@
     "multer": "^2.0.2",
     "pdf-lib": "^1.17.1",
     "pg": "^8.23.1",
+    "tesseract.js": "^7.0.0",
     "unpdf": "^1.8.1",
     "word-extractor": "^1.0.4",
     "xlsx": "^0.18.5",

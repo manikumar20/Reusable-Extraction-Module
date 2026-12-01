@@ -37,6 +37,7 @@ export const stageUploads = async (input: {
         documentType: resolveDocumentType("", compressed.originalName),
         templateId: templateId && templateId > 0 ? templateId : null,
         fileData: compressed.fileData,
+        originalSizeBytes: file.size || file.buffer?.length || null,
       });
       staged.push({ ...record, sizeBytes: compressed.sizeBytes });
     }
@@ -127,6 +128,7 @@ export const publicStagedFile = (file: StagedFile) => ({
   originalName: file.originalName,
   mimeType: file.mimeType,
   sizeBytes: file.sizeBytes,
+  originalSizeBytes: file.originalSizeBytes ?? null,
   templateId: file.templateId,
   status: file.status,
   documentId: file.documentId,
@@ -134,4 +136,7 @@ export const publicStagedFile = (file: StagedFile) => ({
   createdAt: file.createdAt,
   startedAt: file.startedAt,
   completedAt: file.completedAt,
+  inputTokens: file.inputTokens ?? null,
+  outputTokens: file.outputTokens ?? null,
+  tokenCostUsd: file.tokenCostUsd ?? null,
 });

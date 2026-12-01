@@ -175,6 +175,47 @@ export const listConnectedOneDriveFiles = async (userId: number, folderItemId?: 
   return { kind: "folder" as const, files };
 };
 
+/** Find an existing root-level folder named ExtractIQ (does not create it). */
+export const findExtractIQFolderOneDrive = async (userId: number) => {
+  const root = await graphGet<{ id?: string }>(userId, "/me/drive?$select=id");
+  const driveId = root.id;
+  if (!driveId) {
+    throw AppError(HTTP_STATUS.BAD_GATEWAY, "Could not open your OneDrive.", {
+      code: "ONEDRIVE_DRIVE_MISSING",
+    });
+  }
+  const children = await listChildren(userId, driveId, null);
+  const folder = children.find(
+    (child) => child.folder && child.name?.trim().toLowerCase() === "extractiq" && child.id,
+  );
+  if (!folder?.id) {
+    throw AppError(
+      HTTP_STATUS.NOT_FOUND,
+      "ExtractIQ folder not found in OneDrive. Create a folder named ExtractIQ in your drive root, then try again.",
+      { code: "EXTRACTIQ_FOLDER_MISSING" },
+    );
+  }
+  return { driveId, folderId: folder.id, folderName: folder.name || "ExtractIQ" };
+};
+
+/** List supported files under a OneDrive folder (non-recursive for scheduler scan). */
+export const listOneDriveFolderFilesFlat = async (userId: number, folderItemId: string) => {
+  const root = await graphGet<{ id?: string }>(userId, "/me/drive?$select=id");
+  const driveId = root.id;
+  if (!driveId) {
+    throw AppError(HTTP_STATUS.BAD_GATEWAY, "Could not open your OneDrive.", {
+      code: "ONEDRIVE_DRIVE_MISSING",
+    });
+  }
+  const children = await listChildren(userId, driveId, folderItemId);
+  const files: OneDriveListedFile[] = [];
+  for (const child of children) {
+    const listed = toListedFile(child, driveId);
+    if (listed) files.push(listed);
+  }
+  return files;
+};
+
 export const downloadConnectedOneDriveFile = async (userId: number, token: string) => {
   const { driveId, itemId } = decodeToken(token);
   const meta = await graphGet<DriveItem>(

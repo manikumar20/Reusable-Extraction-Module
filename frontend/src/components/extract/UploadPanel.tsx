@@ -8,13 +8,26 @@ import {
   type QueueFilter,
   type QueueItem,
 } from "@/components/extract/queueUtils";
+import { PATHS } from "@/constants/paths";
 import { extensionOf, FALLBACK_ACCEPT } from "@/lib/format";
+import {
+  downloadConnectedGoogleDriveFile,
+  getGoogleDriveStatus,
+  listGoogleDriveShareLink,
+} from "@/services/googleDrive";
+import {
+  downloadConnectedOneDriveFile,
+  getOneDriveStatus,
+  listOneDriveShareLink,
+} from "@/services/onedrive";
 import type { Job, ServerConfig } from "@/types";
+
+type CloudSource = "onedrive" | "google";
 
 export type { QueueItem } from "@/components/extract/queueUtils";
 export { queueItemName, queueItemSizeLabel } from "@/components/extract/queueUtils";
 
-const QUEUE_CARD_HEIGHT = 56;
+const QUEUE_CARD_HEIGHT = 40;
 const QUEUE_ROW_GAP = 0;
 const QUEUE_ROW_HEIGHT = QUEUE_CARD_HEIGHT + QUEUE_ROW_GAP;
 const QUEUE_VIEWPORT_MIN_HEIGHT = 220;
@@ -43,14 +56,9 @@ type UploadPanelProps = {
   onExtract: (itemId: string) => void;
   onExtractAll: () => void;
   onSave: () => void;
-  onImportDrive: (url: string) => Promise<void>;
-  onConnectOneDrive?: () => Promise<void>;
-  onFetchOneDriveLink?: (url: string) => Promise<void>;
-  onDisconnectOneDrive?: () => Promise<void>;
-  oneDriveConnected?: boolean;
-  oneDriveAccount?: string;
   onInspect: (itemId: string) => void;
   onRemove: (itemId: string) => void;
+  onRemoveMany?: (itemIds: string[]) => void;
   onDismissError?: () => void;
 };
 
@@ -235,23 +243,20 @@ export const UploadPanel = ({
   onExtract,
   onExtractAll,
   onSave,
-  onImportDrive,
-  onConnectOneDrive,
-  onFetchOneDriveLink,
-  onDisconnectOneDrive,
-  oneDriveConnected = false,
-  oneDriveAccount = "",
   onInspect,
   onRemove,
+  onRemoveMany,
   onDismissError,
 }: UploadPanelProps) => {
   const [dragOver, setDragOver] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [localError, setLocalError] = useState("");
-  const [driveUrl, setDriveUrl] = useState("");
-  const [driveLoading, setDriveLoading] = useState(false);
-  const [oneDriveUrl, setOneDriveUrl] = useState("");
-  const [oneDriveBusy, setOneDriveBusy] = useState(false);
+  const [oneDriveConnected, setOneDriveConnected] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [cloudSource, setCloudSource] = useState<CloudSource>("onedrive");
+  const [cloudUrl, setCloudUrl] = useState("");
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudMenuOpen, setCloudMenuOpen] = useState(false);
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [queueSearch, setQueueSearch] = useState("");
   const [queueSort, setQueueSort] = useState<QueueSort>("added");
@@ -262,6 +267,7 @@ export const UploadPanel = ({
   const imageRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const browseRef = useRef<HTMLDivElement | null>(null);
+  const cloudMenuRef = useRef<HTMLDivElement | null>(null);
   const queueViewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -269,6 +275,32 @@ export const UploadPanel = ({
     if (!input) return;
     input.setAttribute("webkitdirectory", "");
     input.setAttribute("directory", "");
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refreshCloud = async () => {
+      try {
+        const [oneDrive, google] = await Promise.all([getOneDriveStatus(), getGoogleDriveStatus()]);
+        if (cancelled) return;
+        const od = Boolean(oneDrive.connected);
+        const gd = Boolean(google.connected);
+        setOneDriveConnected(od);
+        setGoogleConnected(gd);
+        if (od && !gd) setCloudSource("onedrive");
+        else if (gd && !od) setCloudSource("google");
+        else if (od) setCloudSource((current) => current);
+      } catch {
+        if (!cancelled) {
+          setOneDriveConnected(false);
+          setGoogleConnected(false);
+        }
+      }
+    };
+    void refreshCloud();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -287,13 +319,82 @@ export const UploadPanel = ({
     };
   }, [browseOpen]);
 
+  useEffect(() => {
+    if (!cloudMenuOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!cloudMenuRef.current?.contains(event.target as Node)) setCloudMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCloudMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [cloudMenuOpen]);
+
   const accept = config?.accept ?? FALLBACK_ACCEPT;
+  const cloudConnected = oneDriveConnected || googleConnected;
   const busy =
     uploading ||
-    driveLoading ||
-    oneDriveBusy ||
+    cloudBusy ||
     job?.status === "running" ||
     queue.some((item) => item.status === "running" || item.status === "uploaded");
+
+  const fetchCloudLink = async () => {
+    const url = cloudUrl.trim();
+    if (!url || cloudBusy) return;
+    const source =
+      cloudSource === "google" && googleConnected
+        ? "google"
+        : cloudSource === "onedrive" && oneDriveConnected
+          ? "onedrive"
+          : googleConnected
+            ? "google"
+            : "onedrive";
+    setLocalError("");
+    setCloudBusy(true);
+    try {
+      const listed =
+        source === "google" ? await listGoogleDriveShareLink(url) : await listOneDriveShareLink(url);
+      const files: File[] = [];
+      const failures: string[] = [];
+      for (const entry of listed) {
+        try {
+          files.push(
+            source === "google"
+              ? await downloadConnectedGoogleDriveFile(entry)
+              : await downloadConnectedOneDriveFile(entry),
+          );
+        } catch (reason) {
+          failures.push(`${entry.name}: ${reason instanceof Error ? reason.message : "download failed"}`);
+        }
+      }
+      if (files.length) {
+        setCloudUrl("");
+        onAddFiles(files);
+      }
+      if (!files.length && !failures.length) {
+        setLocalError(`No files were found in that ${source === "google" ? "Google Drive" : "OneDrive"} link.`);
+      } else if (failures.length) {
+        setLocalError(
+          files.length
+            ? `Loaded ${files.length} file(s). Skipped: ${failures.join("; ")}`
+            : `Could not load files. ${failures.join("; ")}`,
+        );
+      }
+    } catch (reason) {
+      setLocalError(
+        reason instanceof Error
+          ? reason.message
+          : `Could not fetch ${source === "google" ? "Google Drive" : "OneDrive"} documents.`,
+      );
+    } finally {
+      setCloudBusy(false);
+    }
+  };
   const counts = useMemo(() => queueStatusCounts(queue), [queue]);
   const readyCount = queue.filter(
     (item) => item.status === "ready" && (item.file || item.stagedId) && !item.permanentlyFailed,
@@ -331,6 +432,19 @@ export const UploadPanel = ({
 
   const allFilteredSelected =
     filteredQueue.length > 0 && filteredQueue.every((item) => selectedIds.has(item.id));
+
+  const selectedRemovableIds = useMemo(
+    () =>
+      queue
+        .filter(
+          (item) =>
+            selectedIds.has(item.id) &&
+            item.status !== "running" &&
+            item.status !== "uploaded",
+        )
+        .map((item) => item.id),
+    [queue, selectedIds],
+  );
 
   const virtualRange = useMemo(() => {
     const start = Math.max(0, Math.floor(queueScrollTop / QUEUE_ROW_HEIGHT) - QUEUE_OVERSCAN);
@@ -382,6 +496,17 @@ export const UploadPanel = ({
     });
   };
 
+  const deleteSelected = () => {
+    if (!selectedRemovableIds.length) return;
+    if (onRemoveMany) onRemoveMany(selectedRemovableIds);
+    else selectedRemovableIds.forEach((id) => onRemove(id));
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const id of selectedRemovableIds) next.delete(id);
+      return next;
+    });
+  };
+
   useEffect(() => {
     const viewport = queueViewportRef.current;
     if (!viewport) return;
@@ -404,67 +529,6 @@ export const UploadPanel = ({
       if (!ok) return;
     }
     onExtractAll();
-  };
-
-  const connectOneDrive = async () => {
-    if (!onConnectOneDrive || oneDriveBusy) return;
-    setLocalError("");
-    setOneDriveBusy(true);
-    try {
-      await onConnectOneDrive();
-    } catch (error) {
-      setLocalError(error instanceof Error ? error.message : "Could not connect OneDrive.");
-      setOneDriveBusy(false);
-    }
-  };
-
-  const fetchOneDriveLink = async () => {
-    const url = oneDriveUrl.trim();
-    if (!onFetchOneDriveLink || !url || oneDriveBusy) return;
-    setLocalError("");
-    setOneDriveBusy(true);
-    try {
-      await onFetchOneDriveLink(url);
-      setOneDriveUrl("");
-    } catch (error) {
-      setLocalError(error instanceof Error ? error.message : "Could not fetch OneDrive documents.");
-    } finally {
-      setOneDriveBusy(false);
-    }
-  };
-
-  const disconnectOneDrive = async () => {
-    if (!onDisconnectOneDrive || oneDriveBusy) return;
-    setLocalError("");
-    setOneDriveBusy(true);
-    try {
-      await onDisconnectOneDrive();
-      setOneDriveUrl("");
-    } catch (error) {
-      setLocalError(error instanceof Error ? error.message : "Could not disconnect OneDrive.");
-    } finally {
-      setOneDriveBusy(false);
-    }
-  };
-
-  const loadDrive = async () => {
-    const url = driveUrl.trim();
-    if (!url || driveLoading) return;
-    setLocalError("");
-    setDriveLoading(true);
-    try {
-      await onImportDrive(url);
-      setDriveUrl("");
-    } catch (error) {
-      const raw = error instanceof Error ? error.message : "Could not load that Drive link.";
-      setLocalError(
-        /failed to fetch/i.test(raw)
-          ? "Could not reach the extraction API. Confirm the backend is running, then refresh and try again."
-          : raw,
-      );
-    } finally {
-      setDriveLoading(false);
-    }
   };
 
   const validate = (file: File) => {
@@ -611,150 +675,139 @@ export const UploadPanel = ({
           }}
         >
           <div className={`ingest-hero${dragOver ? " over" : ""}`}>
-            <span className="ingest-hero-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none">
-                <path d="M12 16V7" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" />
-                <path d="M8.2 10.2 12 6.4l3.8 3.8" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M6 16.5h12" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-            </span>
-            <h2>Drop files or a folder</h2>
-            {renderBrowse("Browse files")}
-            <ul className="ingest-types">
-              {TYPE_CHIPS.map((type) => (
-                <li key={type}>{type}</li>
-              ))}
-            </ul>
-          </div>
-          <aside className="ingest-sources">
             <Link
-              className="ingest-template-btn"
+              className="ingest-template-chip"
               to="/templates"
               title={activeTemplate ? `Template in use: ${activeTemplate.name}` : "Choose a template"}
             >
-              <span className="ingest-template-btn-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none">
-                  <path d="M7 3.5h7l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5.5 20V5A1.5 1.5 0 0 1 7 3.5Z" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M14 3.8V8h4" stroke="currentColor" strokeWidth="1.6" />
-                  <path d="M8.5 12.5h7M8.5 16h4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                </svg>
-              </span>
-              <span className="ingest-template-btn-copy">
-                <strong>{activeTemplate?.name ?? "Choose a template"}</strong>
-                <span className="ingest-template-btn-sub">
-                  {activeTemplate ? "Template in use" : "No template selected"}
-                </span>
-              </span>
-              <svg className="ingest-template-btn-chevron" viewBox="0 0 16 16" aria-hidden="true">
+              <span>{activeTemplate?.name ?? "Choose template"}</span>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M6 3.5 10.5 8 6 12.5" />
               </svg>
             </Link>
 
-            <section className="ingest-source">
-              <div className="ingest-source-head">
-                <span className="ingest-source-mark onedrive" aria-hidden="true">
-                  <svg viewBox="0 0 24 24">
-                    <path d="M8.2 17.2h8.4a3.4 3.4 0 0 0 .3-6.8 4.4 4.4 0 0 0-8.4-1.2 3.1 3.1 0 0 0-.3 8Z" />
-                  </svg>
-                </span>
-                <div>
-                  <strong>OneDrive</strong>
-                  {oneDriveConnected ? (
-                    <p className="ingest-account">
-                      <span className="ingest-account-dot" aria-hidden="true" />
-                      <span>{oneDriveAccount || "Connected"}</span>
-                    </p>
-                  ) : (
-                    <p>Connect a Microsoft account to import</p>
-                  )}
-                </div>
-                {oneDriveConnected ? (
-                  <button
-                    type="button"
-                    className="ingest-disconnect"
-                    disabled={oneDriveBusy}
-                    onClick={() => void disconnectOneDrive()}
-                  >
-                    Disconnect
-                  </button>
-                ) : null}
-              </div>
-              {oneDriveConnected ? (
+            <div className="ingest-hero-main">
+              <span className="ingest-hero-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M12 16V7" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" />
+                  <path d="M8.2 10.2 12 6.4l3.8 3.8" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M6 16.5h12" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </span>
+              <h2>Drop files or a folder</h2>
+              <p className="ingest-hero-lead">Drag them anywhere on this card, or browse your device.</p>
+              {renderBrowse("Browse files")}
+
+              {cloudConnected ? (
                 <form
-                  className="ingest-source-form"
+                  className={`ingest-cloud-fetch${oneDriveConnected && googleConnected ? " has-source" : ""}`}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    void fetchOneDriveLink();
+                    void fetchCloudLink();
                   }}
                 >
+                  {oneDriveConnected && googleConnected ? (
+                    <div className="ingest-cloud-menu" ref={cloudMenuRef}>
+                      <button
+                        type="button"
+                        className={`ingest-cloud-trigger${cloudMenuOpen ? " open" : ""}`}
+                        aria-label="Cloud source"
+                        aria-expanded={cloudMenuOpen}
+                        aria-haspopup="listbox"
+                        disabled={cloudBusy}
+                        onClick={() => setCloudMenuOpen((open) => !open)}
+                      >
+                        <span className={`ingest-cloud-dot ${cloudSource}`} aria-hidden="true" />
+                        <span>{cloudSource === "google" ? "Google Drive" : "OneDrive"}</span>
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M4 6.2 8 10l4-3.8" />
+                        </svg>
+                      </button>
+                      {cloudMenuOpen ? (
+                        <div className="ingest-cloud-options" role="listbox" aria-label="Cloud source">
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={cloudSource === "onedrive"}
+                            className={cloudSource === "onedrive" ? "active" : undefined}
+                            onClick={() => {
+                              setCloudSource("onedrive");
+                              setCloudMenuOpen(false);
+                            }}
+                          >
+                            <span className="ingest-cloud-dot onedrive" aria-hidden="true" />
+                            OneDrive
+                          </button>
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={cloudSource === "google"}
+                            className={cloudSource === "google" ? "active" : undefined}
+                            onClick={() => {
+                              setCloudSource("google");
+                              setCloudMenuOpen(false);
+                            }}
+                          >
+                            <span className="ingest-cloud-dot google" aria-hidden="true" />
+                            Google Drive
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <input
                     type="url"
-                    value={oneDriveUrl}
-                    onChange={(event) => setOneDriveUrl(event.target.value)}
-                    placeholder="Paste a OneDrive or SharePoint link"
-                    aria-label="OneDrive link"
-                    disabled={oneDriveBusy}
+                    value={cloudUrl}
+                    onChange={(event) => setCloudUrl(event.target.value)}
+                    placeholder={
+                      (cloudSource === "google" && googleConnected) || (!oneDriveConnected && googleConnected)
+                        ? "Paste a Google Drive link"
+                        : "Paste a OneDrive or SharePoint link"
+                    }
+                    aria-label="Cloud drive link"
+                    disabled={cloudBusy}
                   />
-                  <button type="submit" className="ingest-fetch" disabled={!oneDriveUrl.trim() || oneDriveBusy || !onFetchOneDriveLink}>
-                    {oneDriveBusy ? "Fetching…" : "Fetch"}
+                  <button
+                    type="submit"
+                    className="ingest-cloud-fetch-btn"
+                    disabled={!cloudUrl.trim() || cloudBusy}
+                    aria-label={cloudBusy ? "Fetching" : "Fetch files"}
+                    title={cloudBusy ? "Fetching…" : "Fetch"}
+                  >
+                    {cloudBusy ? (
+                      <span className="ingest-cloud-fetch-spin" aria-hidden="true" />
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M12 4.5v9M8.5 10 12 13.5 15.5 10"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M5.5 16.5v1A2 2 0 0 0 7.5 19.5h9a2 2 0 0 0 2-2v-1"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    )}
                   </button>
                 </form>
               ) : (
-                <button
-                  type="button"
-                  className="ingest-connect"
-                  disabled={oneDriveBusy || !onConnectOneDrive}
-                  onClick={() => void connectOneDrive()}
-                >
-                  {oneDriveBusy ? "Opening Microsoft…" : "Connect OneDrive"}
-                </button>
+                <Link className="ingest-connect-cloud" to={PATHS.SETTINGS_CONFIGURATIONS}>
+                  Connect Cloud
+                </Link>
               )}
-              <p className="ingest-source-caption">
-                {oneDriveConnected
-                  ? "Paste a link shared so anyone can open it."
-                  : "You’ll be asked to sign in with Microsoft"}
-              </p>
-            </section>
 
-            <section className="ingest-source">
-              <div className="ingest-source-head">
-                <span className="ingest-source-mark drive" aria-hidden="true">
-                  <svg viewBox="0 0 87.3 78">
-                    <path fill="#0066da" d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3L27.5 53H0c0 1.55.4 3.1 1.2 4.5z" />
-                    <path fill="#00ac47" d="M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44c-.8 1.4-1.2 2.95-1.2 4.5h27.5z" />
-                    <path fill="#ea4335" d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z" />
-                    <path fill="#00832d" d="M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z" />
-                    <path fill="#2684fc" d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" />
-                    <path fill="#ffba00" d="M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25l16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" />
-                  </svg>
-                </span>
-                <div>
-                  <strong>Google Drive</strong>
-                  <p>Import from a public link</p>
-                </div>
-              </div>
-              <form
-                className="ingest-source-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void loadDrive();
-                }}
-              >
-                <input
-                  type="url"
-                  value={driveUrl}
-                  onChange={(event) => setDriveUrl(event.target.value)}
-                  placeholder="Paste a Google Drive link"
-                  aria-label="Google Drive link"
-                  disabled={driveLoading}
-                />
-                <button type="submit" className="ingest-import" disabled={!driveUrl.trim() || driveLoading}>
-                  {driveLoading ? "Importing…" : "Import"}
-                </button>
-              </form>
-              <p className="ingest-source-caption">Link must be shared as “Anyone with the link”</p>
-            </section>
-          </aside>
+              <ul className="ingest-types">
+                {TYPE_CHIPS.map((type) => (
+                  <li key={type}>{type}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -807,25 +860,15 @@ export const UploadPanel = ({
 
       {queue.length > 0 && (
         <section className="ingest-board">
-          <header className="ingest-queue-head">
-            <div className="ingest-queue-title-block">
-              <h3>Active upload queue</h3>
-              <span className="ingest-queue-count">
+          <header className="docs-page-head">
+            <div>
+              <h1>Active upload queue</h1>
+              <p>
                 {counts.total} file{counts.total === 1 ? "" : "s"}
-              </span>
-              {activeTemplate ? (
-                <span className="ingest-template-chip" title="Template in use">
-                  <span className="ingest-status-dot on" aria-hidden="true" />
-                  Template {activeTemplate.name}
-                </span>
-              ) : (
-                <Link className="ingest-template-chip muted" to="/templates">
-                  <span className="ingest-status-dot" aria-hidden="true" />
-                  Choose template
-                </Link>
-              )}
+                {activeTemplate ? ` · Template ${activeTemplate.name}` : " · Choose a template to extract"}
+              </p>
             </div>
-            <div className="ingest-queue-tools">
+            <div className="docs-head-actions">
               {savableCount > 0 && (
                 <button type="button" className="ingest-tool" disabled={!canSave} onClick={onSave}>
                   {saving ? "Saving…" : "Save"}
@@ -833,7 +876,7 @@ export const UploadPanel = ({
               )}
               <button
                 type="button"
-                className="ingest-tool solid"
+                className="ingest-tool solid docs-create-btn"
                 disabled={!readyCount || busy}
                 onClick={requestExtractAll}
               >
@@ -863,62 +906,81 @@ export const UploadPanel = ({
             </div>
           </div>
 
-          <div className="ingest-board-top">
-            <label className="ingest-queue-search">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="11" cy="11" r="6.5" />
-                <path d="m16.2 16.2 4.3 4.3" />
-              </svg>
+          <div className="docs-toolbar ingest-board-toolbar">
+            <label className="docs-search-wrap">
+              <span className="docs-search-icon" aria-hidden="true">
+                ⌕
+              </span>
               <input
+                className="docs-search-input"
                 type="search"
                 value={queueSearch}
                 onChange={(event) => setQueueSearch(event.target.value)}
-                placeholder="Search files by name"
+                placeholder="Search files…"
                 aria-label="Search files by name"
               />
             </label>
-            {renderBrowse("Add files")}
+
+            <label className="ingest-queue-sort">
+              <span className="sr-only">Filter queue</span>
+              <select
+                value={queueFilter}
+                onChange={(event) => setQueueFilter(event.target.value as QueueFilter)}
+                aria-label="Filter queue by status"
+              >
+                {FILTER_OPTIONS.map((option) => {
+                  const count =
+                    option.id === "all"
+                      ? counts.total
+                      : option.id === "ready"
+                        ? counts.ready
+                        : option.id === "processing"
+                          ? counts.processing
+                          : option.id === "done"
+                            ? counts.done
+                            : counts.failed;
+                  return (
+                    <option key={option.id} value={option.id}>
+                      {option.label} ({count})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
+            <label className="ingest-queue-sort">
+              <span className="sr-only">Sort queue</span>
+              <select
+                value={queueSort}
+                onChange={(event) => setQueueSort(event.target.value as QueueSort)}
+                aria-label="Sort queue"
+              >
+                <option value="added">Order added</option>
+                <option value="name">Name A-Z</option>
+              </select>
+            </label>
+
+            <div className="docs-head-actions">
+              {selectedRemovableIds.length > 0 ? (
+                <button
+                  type="button"
+                  className="ingest-tool danger"
+                  onClick={deleteSelected}
+                  aria-label={`Delete ${selectedRemovableIds.length} selected file${selectedRemovableIds.length === 1 ? "" : "s"}`}
+                >
+                  Delete selected ({selectedRemovableIds.length})
+                </button>
+              ) : null}
+              {renderBrowse("Add files")}
+              {!activeTemplate ? (
+                <Link className="ingest-tool" to="/templates">
+                  Choose template
+                </Link>
+              ) : null}
+            </div>
           </div>
 
-          <div className="ingest-queue">
-            <div className="ingest-queue-filters" role="tablist" aria-label="Filter queue by status">
-              {FILTER_OPTIONS.map((option) => {
-                const count =
-                  option.id === "all"
-                    ? counts.total
-                    : option.id === "ready"
-                      ? counts.ready
-                      : option.id === "processing"
-                        ? counts.processing
-                        : option.id === "done"
-                          ? counts.done
-                          : counts.failed;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={queueFilter === option.id}
-                    className={`ingest-queue-filter${queueFilter === option.id ? " active" : ""}`}
-                    onClick={() => setQueueFilter(option.id)}
-                  >
-                    {option.label} ({count})
-                  </button>
-                );
-              })}
-              <label className="ingest-queue-sort">
-                <span className="sr-only">Sort queue</span>
-                <select
-                  value={queueSort}
-                  onChange={(event) => setQueueSort(event.target.value as QueueSort)}
-                  aria-label="Sort queue"
-                >
-                  <option value="added">Order added</option>
-                  <option value="name">Name A–Z</option>
-                </select>
-              </label>
-            </div>
-
+          <div className="ingest-queue docs-table-wrap">
             <div className="ingest-queue-table-head">
               <label className="ingest-queue-check">
                 <input
@@ -929,8 +991,13 @@ export const UploadPanel = ({
                 />
               </label>
               <span>File</span>
+              <span>Actual</span>
+              <span>Compressed</span>
+              <span>Tokens</span>
+              <span>Cost</span>
               <span>Status</span>
               <span>Action</span>
+              <span className="sr-only">Remove</span>
             </div>
 
             <div

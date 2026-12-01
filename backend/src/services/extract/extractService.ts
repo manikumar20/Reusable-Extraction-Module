@@ -6,6 +6,10 @@ import {
   type ExtractedLine,
 } from "./engine/extract/records.js";
 import {
+  hasExtractedData,
+  NO_EXTRACTED_DATA_MESSAGE,
+} from "./engine/extract/hasExtractedData.js";
+import {
   FIELD_DATA_TYPES,
   LINE_FIELDS,
   type CatalogField,
@@ -216,6 +220,7 @@ export const runJob = async (
 
   try {
     const lineExtras = await lineExtrasFromTemplate(job.template);
+    const stagedKey = job.documentId != null ? String(job.documentId) : job.id;
     const result = await extractDocument({
       filePath: fileName,
       fileBuffer,
@@ -224,6 +229,8 @@ export const runJob = async (
       recordModel: recordModel(),
       lineKeys: job.template?.lineKeys,
       lineExtras,
+      stagedKey,
+      mimeType: stored?.mimeType,
       signal: abort.signal,
       onProgress: async (percent) => {
         if (abort.signal.aborted) return;
@@ -241,6 +248,22 @@ export const runJob = async (
     if (abort.signal.aborted || job.status !== "running") return;
     job.usage = result.usage;
     job.lineCostUsd = tokenCostUsd(result.usage);
+
+    if (!hasExtractedData(job.lines)) {
+      job.status = "error";
+      job.phase = "error";
+      job.error = {
+        message: NO_EXTRACTED_DATA_MESSAGE,
+        code: "NO_EXTRACTED_DATA",
+        status: 422,
+      };
+      if (job.documentId != null) {
+        await updateDocumentStatus(job.documentId, "Failed").catch(() => undefined);
+      }
+      notify(job);
+      return;
+    }
+
     // Locate values in the source file (never re-runs Claude).
     try {
       job.lines = await attachSourceLocations({
@@ -265,12 +288,18 @@ export const runJob = async (
         documentType: stored.documentType,
         templateId: stored.templateId,
         fileData: stored.gzip,
+        originalSizeBytes: fileBuffer.length,
+        inputTokens: job.usage.inputTokens,
+        outputTokens: job.usage.outputTokens,
+        tokenCostUsd: job.lineCostUsd,
       });
       try {
         await saveExtractedFields({
           documentId: created.id,
           lines: job.lines,
         });
+        const { bindIndexToSavedDocument } = await import("../indexing/indexDocument.js");
+        await bindIndexToSavedDocument(stagedKey, created.id).catch(() => undefined);
       } catch (saveError) {
         await deleteDocument(created.id).catch(() => undefined);
         throw saveError;

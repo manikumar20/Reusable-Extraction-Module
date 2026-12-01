@@ -6,6 +6,10 @@ export type QueueItem = {
   file?: File;
   fileName?: string;
   fileSize?: number;
+  /** Uncompressed upload size in bytes. */
+  actualSize?: number | null;
+  /** Gzip / staged size in bytes. */
+  compressedSize?: number | null;
   status: "ready" | "running" | "done" | "error" | "uploaded" | "cancelled";
   progress: number;
   jobId?: string;
@@ -27,19 +31,48 @@ export type QueueItem = {
   /** Extraction attempts used by the slot FIFO scheduler (max 3). */
   attempts?: number;
   permanentlyFailed?: boolean;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokenCostUsd?: number | null;
 };
 
 export const queueItemName = (item: QueueItem) =>
   item.file?.name || item.fileName || "Upload";
 
+export const formatBytes = (bytes?: number | null) => {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 export const queueItemSizeLabel = (item: QueueItem) => {
-  const bytes = item.file?.size ?? item.fileSize ?? 0;
+  const bytes = item.actualSize ?? item.file?.size ?? item.fileSize ?? 0;
   if (!bytes) {
     return item.fileCount ? `${item.fileCount} file${item.fileCount === 1 ? "" : "s"}` : "";
   }
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return formatBytes(bytes);
+};
+
+export const queueItemTokenTotal = (item: QueueItem) => {
+  const fromResult =
+    (item.result?.usage?.inputTokens ?? 0) + (item.result?.usage?.outputTokens ?? 0);
+  const fromFields = (item.inputTokens ?? 0) + (item.outputTokens ?? 0);
+  const total = fromFields || fromResult;
+  return total > 0 ? total : null;
+};
+
+export const queueItemTokenCost = (item: QueueItem) => {
+  const cost = item.tokenCostUsd ?? item.result?.lineCostUsd ?? item.result?.headerCostUsd ?? null;
+  if (cost == null || !Number.isFinite(cost) || cost <= 0) return null;
+  return cost;
+};
+
+export const formatTokenCost = (cost?: number | null) => {
+  if (cost == null || !Number.isFinite(cost) || cost < 0) return "—";
+  if (cost === 0) return "$0.00";
+  if (cost < 0.01) return `$${cost.toFixed(4)}`;
+  return `$${cost.toFixed(2)}`;
 };
 
 export type QueueFilter = "all" | "ready" | "processing" | "done" | "failed";

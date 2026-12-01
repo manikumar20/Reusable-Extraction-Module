@@ -17,6 +17,8 @@ export type StagedFile = {
   mimeType: string;
   archivePath: string;
   sizeBytes: number;
+  /** Uncompressed upload size, when known. */
+  originalSizeBytes?: number | null;
   templateId: number | null;
   status: StagedStatus;
   documentId: number | null;
@@ -24,6 +26,9 @@ export type StagedFile = {
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokenCostUsd?: number | null;
 };
 
 type DocumentFileRow = {
@@ -37,6 +42,10 @@ type DocumentFileRow = {
   started_at: Date | null;
   completed_at: Date | null;
   size_bytes: string | number | null;
+  original_size_bytes: string | number | null;
+  input_tokens: string | number | null;
+  output_tokens: string | number | null;
+  token_cost_usd: string | number | null;
 };
 
 type HeldUpload = {
@@ -104,12 +113,19 @@ const asStatus = (value: string): StagedStatus => {
   return "Uploaded";
 };
 
+const asNullableNumber = (value: string | number | null | undefined) => {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
 const toStaged = (row: DocumentFileRow): StagedFile => ({
   id: String(row.id),
   originalName: row.file_name,
   mimeType: row.mime_type || "",
   archivePath: "",
   sizeBytes: Number(row.size_bytes ?? 0),
+  originalSizeBytes: asNullableNumber(row.original_size_bytes),
   templateId: row.template_id == null ? null : Number(row.template_id),
   status: asStatus(row.status),
   documentId: Number(row.id),
@@ -117,11 +133,15 @@ const toStaged = (row: DocumentFileRow): StagedFile => ({
   createdAt: iso(row.uploaded_at) || new Date().toISOString(),
   startedAt: iso(row.started_at),
   completedAt: iso(row.completed_at),
+  inputTokens: asNullableNumber(row.input_tokens),
+  outputTokens: asNullableNumber(row.output_tokens),
+  tokenCostUsd: asNullableNumber(row.token_cost_usd),
 });
 
 const FILE_COLUMNS = `
   id, file_name, mime_type, template_id, status, error_message,
-  uploaded_at, started_at, completed_at, octet_length(file_data)::text AS size_bytes
+  uploaded_at, started_at, completed_at, octet_length(file_data)::text AS size_bytes,
+  original_size_bytes, input_tokens, output_tokens, token_cost_usd
 `;
 
 export const saveCompressedUpload = async (input: {
@@ -130,6 +150,7 @@ export const saveCompressedUpload = async (input: {
   documentType: string;
   templateId: number | null;
   fileData: Buffer;
+  originalSizeBytes?: number | null;
 }) => {
   const id = allocTempId();
   const record: StagedFile = {
@@ -138,6 +159,10 @@ export const saveCompressedUpload = async (input: {
     mimeType: input.mimeType,
     archivePath: "",
     sizeBytes: input.fileData.length,
+    originalSizeBytes:
+      typeof input.originalSizeBytes === "number" && input.originalSizeBytes > 0
+        ? input.originalSizeBytes
+        : null,
     templateId: input.templateId,
     status: STAGED_STATUSES.UPLOADED,
     documentId: null,
@@ -145,6 +170,9 @@ export const saveCompressedUpload = async (input: {
     createdAt: new Date().toISOString(),
     startedAt: null,
     completedAt: null,
+    inputTokens: null,
+    outputTokens: null,
+    tokenCostUsd: null,
   };
   pending.set(id, { record, documentType: input.documentType, gzip: input.fileData });
   return record;
@@ -178,7 +206,7 @@ export const readStagedFile = async (id: string): Promise<StagedFile | null> => 
 };
 
 /** Processing older than this is treated as abandoned (Claude hang / crashed worker). */
-const STALE_PROCESSING_MS = 30 * 1000;
+const STALE_PROCESSING_MS = 20 * 60 * 1000;
 
 const releaseStaleProcessing = async (files: StagedFile[]) => {
   const now = Date.now();

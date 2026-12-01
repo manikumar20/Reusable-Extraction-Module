@@ -3,7 +3,13 @@ import { deleteDocument, insertExtractedDocument, saveExtractedFields } from "..
 import { getActiveTemplate, getTemplate, toJobTemplate } from "../../db/templates/templateDb.js";
 import { ExtractionError, extractDocument } from "../extract/engine/extract/run.js";
 import { lineIdentityValue, type ExtractedLine } from "../extract/engine/extract/records.js";
+import {
+  hasExtractedData,
+  NO_EXTRACTED_DATA_MESSAGE,
+} from "../extract/engine/extract/hasExtractedData.js";
 import { lineExtrasFromTemplate, type JobTemplate } from "../extract/extractService.js";
+import { tokenCostUsd } from "../extract/engine/shared/tokens.js";
+import { bindIndexToSavedDocument } from "../indexing/indexDocument.js";
 import { attachSourceLocations } from "../sourceMapping/index.js";
 import { apiKey, recordModel } from "../../config/runtime.js";
 import {
@@ -16,6 +22,18 @@ import {
   updateStagedFile,
   type StagedFile,
 } from "./stagedStore.js";
+
+const decompressGzip = (gzip: Buffer) => {
+  try {
+    return gunzipSync(gzip);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/incorrect header check|invalid|corrupt|unexpected end of file/i.test(message)) {
+      throw new Error("Compressed archive is corrupted. Upload the file again.");
+    }
+    throw error;
+  }
+};
 
 const mergeLines = (current: ExtractedLine[], batch: ExtractedLine[]) => {
   const lines = [...current];
@@ -62,10 +80,11 @@ const extractClaimedFile = async (claimed: StagedFile): Promise<StagedFile | nul
 
   try {
     const gzip = await compressedGzipFor(claimed.id);
-    if (!gzip) {
+    if (!gzip?.length) {
       throw new Error("Temporary compressed file is missing. Upload the file again.");
     }
-    plain = gunzipSync(gzip);
+    // Existing lifecycle: gzip (zlib) → gunzip → process. Do not replace compression here.
+    plain = decompressGzip(gzip);
     const fileName = claimed.originalName;
 
     if (claimed.templateId !== templateNumericId) {
@@ -73,7 +92,7 @@ const extractClaimedFile = async (claimed: StagedFile): Promise<StagedFile | nul
     }
 
     let lines: ExtractedLine[] = [];
-    await extractDocument({
+    const extracted = await extractDocument({
       filePath: fileName,
       fileBuffer: plain,
       fileName,
@@ -81,10 +100,25 @@ const extractClaimedFile = async (claimed: StagedFile): Promise<StagedFile | nul
       recordModel: recordModel(),
       lineKeys: template?.lineKeys,
       lineExtras,
+      stagedKey: claimed.id,
+      mimeType: claimed.mimeType,
       onRecords: (records) => {
         lines = mergeLines(lines, records);
       },
     });
+    const usage = extracted.usage;
+    const costUsd = tokenCostUsd(usage);
+
+    if (!hasExtractedData(lines)) {
+      return await updateStagedFile(claimed.id, {
+        status: STAGED_STATUSES.FAILED,
+        completedAt: new Date().toISOString(),
+        errorMessage: NO_EXTRACTED_DATA_MESSAGE,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        tokenCostUsd: costUsd,
+      });
+    }
 
     try {
       // Large sheets can spend minutes mapping; cap so Processing does not hang forever.
@@ -104,19 +138,26 @@ const extractClaimedFile = async (claimed: StagedFile): Promise<StagedFile | nul
       // Mapping failures must not fail extraction.
     }
 
+    // Permanent store keeps the same compressed bytes; index rows link after insert.
     const created = await insertExtractedDocument({
       fileName,
       mimeType: claimed.mimeType,
       documentType: heldDocumentType(claimed.id),
       templateId: templateNumericId,
       fileData: gzip,
+      originalSizeBytes: claimed.originalSizeBytes ?? null,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      tokenCostUsd: costUsd,
     });
     try {
       await saveExtractedFields({ documentId: created.id, lines });
+      await bindIndexToSavedDocument(claimed.id, created.id).catch(() => undefined);
     } catch (error) {
       await deleteDocument(created.id).catch(() => undefined);
       throw error;
     }
+    // Drop in-memory gzip only after a successful permanent write.
     dropTemporaryGzip(claimed.id);
     return await updateStagedFile(claimed.id, {
       status: STAGED_STATUSES.COMPLETED,
@@ -124,6 +165,10 @@ const extractClaimedFile = async (claimed: StagedFile): Promise<StagedFile | nul
       templateId: templateNumericId,
       completedAt: new Date().toISOString(),
       errorMessage: null,
+      originalSizeBytes: claimed.originalSizeBytes ?? null,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      tokenCostUsd: costUsd,
     });
   } catch (error) {
     const message =

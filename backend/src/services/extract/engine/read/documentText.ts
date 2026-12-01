@@ -361,7 +361,7 @@ export const pdfRowText = async (
       }
       if (onPage) await onPage(pageNumber, total);
     }
-    return { pageCount: total, text: pages.join("\n") };
+    return { pageCount: total, pages, text: pages.join("\n") };
   } catch (error) {
     if (isPdfPasswordError(error)) {
       throw new Error(

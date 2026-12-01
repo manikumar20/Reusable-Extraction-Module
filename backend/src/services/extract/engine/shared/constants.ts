@@ -19,14 +19,14 @@ export type FieldDataType =
 
 export const ITEM_SCOPES = ["FULL", "PARTIAL", "PART"] as const;
 
-export const EXTRACTION_MODEL = "claude-sonnet-4-5";
+export const EXTRACTION_MODEL = "claude-sonnet-5-5";
 export const HEADER_MODEL = "claude-haiku-5-5";
 
 /** USD per million tokens [input, output]. */
 export const TOKEN_PRICES: Readonly<
   Record<string, readonly [number, number]>
 > = {
-  [EXTRACTION_MODEL]: [3, 15],
+  [EXTRACTION_MODEL]: [2, 10],
   [HEADER_MODEL]: [0.1, 0.5],
 };
 

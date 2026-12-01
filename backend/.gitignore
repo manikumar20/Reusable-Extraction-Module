@@ -4,3 +4,5 @@ dist
 config/.env
 uploads/*
 !uploads/.gitkeep
+*.traineddata
+scripts/

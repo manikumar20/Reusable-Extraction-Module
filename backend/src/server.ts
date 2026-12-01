@@ -1,19 +1,17 @@
-import { applySchema, ensureDatabase } from "../config/initDb.js";
 import { runMigrations } from "../config/migrate.js";
 import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { checkDatabaseConnection, closeDatabase } from "./db/_shared/client.js";
 
 const startServer = async () => {
-  await ensureDatabase();
   const connected = await checkDatabaseConnection();
   if (!connected) {
     console.error(
-      "Unable to connect to PostgreSQL. Check DATABASE_URL in config/.env and ensure PostgreSQL is running.",
+      "Unable to connect to PostgreSQL. Check DATABASE_URL in config/.env and ensure PostgreSQL is running. Run `npm run db:init` once if the database is new.",
     );
     process.exit(1);
   }
-  await applySchema();
+
   await runMigrations();
 
   const { ensureDefaultTemplate } = await import("./services/templates/ensureDefaultTemplate.js");
@@ -28,10 +26,16 @@ const startServer = async () => {
     );
   });
 
+  const { startSchedulerTimers } = await import("./services/scheduler/schedulerTimers.js");
+  await startSchedulerTimers().catch((error) => {
+    console.warn(
+      `Could not start cloud scheduler timers: ${error instanceof Error ? error.message : error}`,
+    );
+  });
+
   const app = createApp();
   const server = app.listen(env.port, () => {
     console.log(`Extraction API listening on http://127.0.0.1:${env.port}`);
-    console.log(`A file is saved in the database only after extraction succeeds.`);
   });
 
   const shutdown = (signal: string) => {

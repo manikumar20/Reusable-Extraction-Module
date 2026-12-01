@@ -7,10 +7,8 @@
     <script>
       (function () {
         try {
-          var theme = localStorage.getItem("extractiq-theme");
-          if (theme === "light" || theme === "dark") {
-            document.documentElement.setAttribute("data-theme", theme);
-          }
+          document.documentElement.setAttribute("data-theme", "light");
+          localStorage.removeItem("extractiq-theme");
         } catch (e) {}
       })();
     </script>

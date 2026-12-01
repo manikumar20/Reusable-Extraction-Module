@@ -1,8 +1,11 @@
 import { memo, type CSSProperties } from "react";
 import { EXTRACTION_MAX_ATTEMPTS } from "@/services/extractionSlotQueue";
 import {
+  formatBytes,
+  formatTokenCost,
   queueItemName,
-  queueItemSizeLabel,
+  queueItemTokenCost,
+  queueItemTokenTotal,
   type QueueItem,
 } from "@/components/extract/queueUtils";
 
@@ -28,14 +31,22 @@ export const QueueRow = memo(function QueueRow({
   style,
 }: QueueRowProps) {
   const name = queueItemName(item);
-  const sizeLabel = queueItemSizeLabel(item);
   const isBatch = item.kind === "batch" || Boolean(item.batchId);
   const compressed = Boolean(item.compressed || item.zipFileName);
-  const metaParts = [
-    sizeLabel,
-    isBatch && item.fileCount ? `${item.fileCount} file${item.fileCount === 1 ? "" : "s"}` : "",
-    compressed ? "Compressed" : "",
-  ].filter(Boolean);
+  const actualSize = formatBytes(item.actualSize ?? item.file?.size ?? null);
+  const compressedSize = formatBytes(
+    item.compressedSize ?? (compressed ? item.fileSize : null),
+  );
+  const tokens = queueItemTokenTotal(item);
+  const tokenCost = formatTokenCost(queueItemTokenCost(item));
+  const noDataFound =
+    item.status === "error" &&
+    /no data matched|no data found|no data extracted/i.test(item.message || "");
+  const canExtract =
+    Boolean(item.file || item.stagedId || item.batchId) &&
+    (item.status === "ready" || (item.status === "error" && !item.permanentlyFailed && !noDataFound));
+  const canInspectDone = item.status === "done" && (!isBatch || item.documentId != null);
+  const canRemove = item.status !== "running" && item.status !== "uploaded";
 
   return (
     <li className={`ingest-queue-row status-${item.status}${selected ? " selected" : ""}`} style={style}>
@@ -48,11 +59,24 @@ export const QueueRow = memo(function QueueRow({
         />
       </label>
 
-      <div className="ingest-queue-file">
-        <div>
-          <strong title={name}>{name}</strong>
-          <span>{metaParts.join(" · ")}</span>
-        </div>
+      <div className="ingest-queue-file" title={name}>
+        <strong>{name}</strong>
+      </div>
+
+      <div className="ingest-queue-metric" title="Actual size">
+        {actualSize}
+      </div>
+
+      <div className="ingest-queue-metric" title="Compressed size">
+        {compressedSize}
+      </div>
+
+      <div className="ingest-queue-metric" title="Tokens used">
+        {tokens != null ? tokens.toLocaleString() : "—"}
+      </div>
+
+      <div className="ingest-queue-metric" title="Token cost">
+        {tokenCost}
       </div>
 
       <div className="ingest-queue-status">
@@ -78,16 +102,21 @@ export const QueueRow = memo(function QueueRow({
         )}
         {item.status === "cancelled" && <span className="ingest-pill error">Cancelled</span>}
         {item.status === "error" && (
-          <span className="ingest-pill error" title={item.message || "Failed"}>
-            {item.permanentlyFailed
-              ? item.message || "Failed after 3 attempts"
-              : item.message || "Failed"}
+          <span
+            className={`ingest-pill ${noDataFound ? "empty" : "error"}`}
+            title={item.message || (noDataFound ? "No data Matched" : "Failed")}
+          >
+            {noDataFound
+              ? "No data Matched"
+              : item.permanentlyFailed
+                ? item.message || "Failed after 3 attempts"
+                : item.message || "Failed"}
           </span>
         )}
       </div>
 
       <div className="ingest-queue-actions">
-        {item.status === "ready" && (item.file || item.stagedId || item.batchId) && (
+        {canExtract ? (
           <button
             type="button"
             className="ingest-row-btn"
@@ -96,13 +125,20 @@ export const QueueRow = memo(function QueueRow({
           >
             Extract
           </button>
-        )}
-        {item.status === "done" && (!isBatch || item.documentId != null) && (
-          <button type="button" className="ingest-row-btn ghost" onClick={() => onInspect(item.id)}>
+        ) : null}
+        {canInspectDone ? (
+          <button
+            type="button"
+            className="ingest-row-btn ghost"
+            onClick={() => onInspect(item.id)}
+          >
             Inspect
           </button>
-        )}
-        {item.status !== "running" && item.status !== "uploaded" && (
+        ) : null}
+      </div>
+
+      <div className="ingest-queue-remove">
+        {canRemove ? (
           <button
             type="button"
             className="ingest-row-x"
@@ -111,7 +147,7 @@ export const QueueRow = memo(function QueueRow({
           >
             ×
           </button>
-        )}
+        ) : null}
       </div>
     </li>
   );

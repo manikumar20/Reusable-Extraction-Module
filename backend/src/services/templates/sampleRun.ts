@@ -50,6 +50,8 @@ const readFile = async (
     apiKey: apiKey(),
     recordModel: recordModel(),
     lineExtras: template?.lineExtras,
+    stagedKey: `sample-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+    mimeType: "",
     onRecords: (records) => {
       lines.push(...records);
     },

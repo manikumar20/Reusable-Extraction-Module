@@ -2,17 +2,18 @@ import { Component, useEffect, useMemo, useRef, useState, type CSSProperties, ty
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Download,
   FileSpreadsheet,
-  FileJson,
   FileText,
   Minus,
   Plus,
   RotateCcw,
   Search,
-  CheckCircle2,
+  Save,
   ArrowLeft,
 } from "lucide-react";
+import { jsPDF } from "jspdf";
 import { Document, Page } from "react-pdf";
 import "react-pdf/dist/Page/TextLayer.css";
 import { extensionOf, formatValue } from "@/lib/format";
@@ -281,7 +282,6 @@ export const Results = ({
   const [items, setItems] = useState<ReviewItem[] | null>(null);
   const [dbFields, setDbFields] = useState<ExtractedFieldRow[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [approved, setApproved] = useState(false);
   const [query, setQuery] = useState("");
   const [itemPage, setItemPage] = useState(1);
   const [gotoPage, setGotoPage] = useState("1");
@@ -376,7 +376,6 @@ export const Results = ({
     setDbFields(null);
     setDraft(job ? { header: structuredClone(job.header), lines: structuredClone(job.lines) } : null);
     setSelectedId(null);
-    setApproved(false);
     setQuery("");
     setItemPage(1);
     setPage(1);
@@ -386,6 +385,24 @@ export const Results = ({
     for (const timer of persistTimers.current.values()) window.clearTimeout(timer);
     persistTimers.current.clear();
   }, [job?.id, documentId]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!target.closest(".review-export")) setExportOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExportOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportOpen]);
 
   useEffect(() => {
     if (!selectedId && displayItems[0]) setSelectedId(displayItems[0].id);
@@ -699,14 +716,6 @@ export const Results = ({
   );
   const stored = documents.find((document) => document.fileName === job?.fileName);
   const documentType = stored?.documentType || extensionOf(job?.fileName || "").replace(".", "").toUpperCase() || "Document";
-  const statusLabel =
-    approved
-      ? "Approved"
-      : job?.status === "done"
-        ? "Completed"
-        : job?.status === "running"
-          ? "Processing"
-          : "Failed";
 
   if (!job) return null;
 
@@ -795,60 +804,6 @@ export const Results = ({
     scrollToSourcePage(targetPage);
   };
 
-  const addItem = () => {
-    const tempId = `custom:${crypto.randomUUID()}`;
-    const draftItem: ReviewItem = {
-      id: tempId,
-      itemNumber: displayItems.length + 1,
-      label: "New field",
-      value: "",
-      details: "Manually added",
-      confidence: 100,
-      page,
-      status: "open",
-      sourceSnippet: "",
-      scope: "custom",
-      source: "MANUAL",
-    };
-    setItems([...displayItems, draftItem]);
-    setSelectedId(tempId);
-
-    if (!documentId) return;
-    void (async () => {
-      try {
-        const response = await fetch(apiUrl(`/documents/${documentId}/fields`), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fieldName: "New field",
-            fieldValue: "",
-            source: "MANUAL",
-          }),
-        });
-        if (!response.ok) return;
-        const saved = (await response.json()) as ExtractedFieldRow;
-        setItems((current) =>
-          (current ?? displayItems).map((item) =>
-            item.id === tempId
-              ? {
-                  ...item,
-                  id: saved.id,
-                  fieldId: saved.id,
-                  fieldKey: saved.fieldKey,
-                  source: "MANUAL",
-                  details: "Manually added",
-                }
-              : item,
-          ),
-        );
-        setSelectedId(saved.id);
-        onFieldsChanged?.();
-      } catch {
-        /* keep local-only field */
-      }
-    })();
-  };
-
   const buildExportPayload = () => {
     const live = displayItems.filter(
       (item) => item.status !== ("deleted" as ReviewItem["status"]),
@@ -886,71 +841,97 @@ export const Results = ({
     };
   };
 
-  const exportJson = () => {
-    downloadBlob(
-      `${stem(job.fileName)}.json`,
-      new Blob([JSON.stringify(buildExportPayload(), null, 2)], { type: "application/json" }),
-    );
-    setExportOpen(false);
-  };
-
   const exportCsv = () => {
+    const payload = buildExportPayload();
     const rows = [
-      ["item_id", "label_or_category", "extracted_content", "supporting_details", "confidence_score", "page_number", "source_text_snippet"],
-    ];
-    buildExportPayload().extracted_items.forEach((item) => {
-      rows.push([
+      ["S.No", "Field", "Value", "Page"],
+      ...payload.extracted_items.map((item) => [
         String(item.item_id),
         item.label_or_category,
         String(item.extracted_content ?? ""),
-        String(item.supporting_details ?? ""),
-        String(item.confidence_score),
         String(item.page_number),
-        item.source_text_snippet,
-      ]);
-    });
+      ]),
+    ];
     downloadBlob(
       `${stem(job.fileName)}.csv`,
-      new Blob([rows.map((row) => row.map(csvEscape).join(",")).join("\n")], { type: "text/csv" }),
+      new Blob([rows.map((row) => row.map(csvEscape).join(",")).join("\n")], {
+        type: "text/csv;charset=utf-8",
+      }),
     );
     setExportOpen(false);
   };
 
-  const exportExcel = () => {
+  const exportPdf = () => {
     const payload = buildExportPayload();
-    const cells = payload.extracted_items
-      .map(
-        (item) => `<Row>
-  <Cell><Data ss:Type="Number">${item.item_id}</Data></Cell>
-  <Cell><Data ss:Type="String">${escapeXml(item.label_or_category)}</Data></Cell>
-  <Cell><Data ss:Type="String">${escapeXml(String(item.extracted_content ?? ""))}</Data></Cell>
-  <Cell><Data ss:Type="String">${escapeXml(String(item.supporting_details ?? ""))}</Data></Cell>
-  <Cell><Data ss:Type="Number">${item.confidence_score}</Data></Cell>
-  <Cell><Data ss:Type="Number">${item.page_number}</Data></Cell>
-  <Cell><Data ss:Type="String">${escapeXml(item.source_text_snippet)}</Data></Cell>
-</Row>`,
-      )
-      .join("");
-    const xml = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Worksheet ss:Name="Extracted Items">
-  <Table>
-   <Row>
-    <Cell><Data ss:Type="String">item_id</Data></Cell>
-    <Cell><Data ss:Type="String">label_or_category</Data></Cell>
-    <Cell><Data ss:Type="String">extracted_content</Data></Cell>
-    <Cell><Data ss:Type="String">supporting_details</Data></Cell>
-    <Cell><Data ss:Type="String">confidence_score</Data></Cell>
-    <Cell><Data ss:Type="String">page_number</Data></Cell>
-    <Cell><Data ss:Type="String">source_text_snippet</Data></Cell>
-   </Row>
-   ${cells}
-  </Table>
- </Worksheet>
-</Workbook>`;
-    downloadBlob(`${stem(job.fileName)}.xls`, new Blob([xml], { type: "application/vnd.ms-excel" }));
+    const doc = new jsPDF({ unit: "pt", format: "a4" });
+    const marginX = 48;
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const maxWidth = pageWidth - marginX * 2;
+    let y = 56;
+
+    const ensureSpace = (needed: number) => {
+      if (y + needed <= pageHeight - 48) return;
+      doc.addPage();
+      y = 56;
+    };
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(16);
+    doc.setTextColor(15, 23, 42);
+    doc.text("ExtractIQ · Extraction Report", marginX, y);
+    y += 22;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    doc.setTextColor(71, 85, 105);
+    const meta = [
+      `File: ${payload.document_summary.file_name}`,
+      `Type: ${payload.document_summary.document_type}`,
+      `Fields: ${payload.document_summary.total_extracted_items}`,
+    ];
+    for (const line of meta) {
+      ensureSpace(14);
+      doc.text(line, marginX, y);
+      y += 14;
+    }
+    y += 10;
+
+    doc.setDrawColor(226, 232, 240);
+    doc.line(marginX, y, pageWidth - marginX, y);
+    y += 18;
+
+    if (!payload.extracted_items.length) {
+      doc.setTextColor(100, 116, 139);
+      doc.text("No extracted fields to export.", marginX, y);
+    } else {
+      for (const item of payload.extracted_items) {
+        ensureSpace(48);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        const title = `${item.item_id}. ${item.label_or_category}`;
+        const titleLines = doc.splitTextToSize(title, maxWidth) as string[];
+        doc.text(titleLines, marginX, y);
+        y += titleLines.length * 14 + 2;
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(10);
+        doc.setTextColor(51, 65, 85);
+        const value = String(item.extracted_content ?? "—");
+        const valueLines = doc.splitTextToSize(value, maxWidth) as string[];
+        ensureSpace(valueLines.length * 13 + 18);
+        doc.text(valueLines, marginX, y);
+        y += valueLines.length * 13 + 4;
+
+        doc.setFontSize(9);
+        doc.setTextColor(148, 163, 184);
+        doc.text(`Page ${item.page_number}`, marginX, y);
+        y += 18;
+      }
+    }
+
+    doc.save(`${stem(job.fileName)}.pdf`);
     setExportOpen(false);
   };
 
@@ -969,8 +950,8 @@ export const Results = ({
   }, [selectedLocations]);
 
   return (
-    <section className="review-results flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden text-[var(--ink)]">
-      <header className="review-results-top flex shrink-0 flex-nowrap items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--sheet)] px-2.5 py-1.5 shadow-sm">
+    <section className="review-results flex min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-[var(--sheet)] text-[var(--ink)]">
+      <header className="review-results-top flex shrink-0 flex-nowrap items-center gap-2 border-b border-[var(--line)] bg-[var(--soft)] px-3 py-2">
         <button
           type="button"
           onClick={onBack}
@@ -985,56 +966,53 @@ export const Results = ({
           <FileText className="h-4 w-4" />
         </div>
 
-        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-hidden">
           <h1
             className="min-w-0 truncate text-[13px] font-bold tracking-[-0.02em] text-[var(--ink-strong)]"
             title={job.fileName}
           >
             {job.fileName}
           </h1>
-          <span className="shrink-0 rounded-full bg-[var(--hover)] px-2 py-0.5 text-[10px] font-bold text-[var(--ink-soft)] ring-1 ring-[var(--line)]">
+          <span className="shrink-0 rounded-full bg-[var(--hover)] px-1.5 py-px text-[9px] font-semibold leading-4 text-[var(--ink-soft)] ring-1 ring-[var(--line)]">
             {documentType}
           </span>
-          <span className="shrink-0 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-sky-200">
+          <span className="shrink-0 rounded-full bg-sky-50 px-1.5 py-px text-[9px] font-semibold leading-4 text-sky-700 ring-1 ring-sky-200">
             {activeItems.length} items
-          </span>
-          <span
-            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
-              statusLabel === "Completed" || statusLabel === "Approved"
-                ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                : statusLabel === "Processing"
-                  ? "bg-amber-50 text-amber-700 ring-amber-200"
-                  : "bg-rose-50 text-rose-700 ring-rose-200"
-            }`}
-          >
-            {(statusLabel === "Completed" || statusLabel === "Approved") && (
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-            )}
-            {statusLabel}
           </span>
         </div>
 
         <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
-          <div className="relative">
+          <div className="review-export relative">
             <button
               type="button"
               disabled={job.status !== "done"}
               onClick={() => setExportOpen((open) => !open)}
-              className="app-btn-ghost"
+              className="app-btn-ghost review-export-trigger"
+              aria-expanded={exportOpen}
+              aria-haspopup="menu"
             >
               <Download />
               Export
+              <ChevronDown className={`h-3.5 w-3.5 transition ${exportOpen ? "rotate-180" : ""}`} />
             </button>
             {exportOpen && (
-              <div className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)] py-1 shadow-lg">
-                <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-[var(--hover)]" onClick={exportCsv}>
-                  <FileSpreadsheet className="h-4 w-4 text-[var(--muted)]" /> CSV
+              <div className="review-export-menu" role="menu" aria-label="Export format">
+                <p className="review-export-label">Download as</p>
+                <button type="button" role="menuitem" className="review-export-option" onClick={exportCsv}>
+                  <span className="review-export-icon csv" aria-hidden="true">
+                    <FileSpreadsheet className="h-4 w-4" />
+                  </span>
+                  <span className="review-export-copy">
+                    <strong>CSV</strong>
+                  </span>
                 </button>
-                <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-[var(--hover)]" onClick={exportJson}>
-                  <FileJson className="h-4 w-4 text-[var(--muted)]" /> JSON
-                </button>
-                <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-[var(--hover)]" onClick={exportExcel}>
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" /> Excel
+                <button type="button" role="menuitem" className="review-export-option" onClick={exportPdf}>
+                  <span className="review-export-icon pdf" aria-hidden="true">
+                    <FileText className="h-4 w-4" />
+                  </span>
+                  <span className="review-export-copy">
+                    <strong>PDF</strong>
+                  </span>
                 </button>
               </div>
             )}
@@ -1043,29 +1021,29 @@ export const Results = ({
             type="button"
             disabled={job.status !== "done"}
             onClick={() => {
-              setApproved(true);
               setItems(
                 displayItems.map((item) => ({
                   ...item,
                   status: item.status === "flagged" ? item.status : "accepted",
                 })),
               );
+              onFieldsChanged?.();
               onNextDocument?.();
             }}
             className="app-btn-primary"
           >
-            <CheckCircle2 />
-            Confirm &amp; approve data
+            <Save />
+            Save
           </button>
         </div>
       </header>
 
-      <div ref={shellRef} className="review-results-grids grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-hidden lg:grid-cols-2">
+      <div ref={shellRef} className="review-results-grids grid min-h-0 flex-1 grid-cols-1 gap-0 overflow-hidden lg:grid-cols-2">
         <section
           ref={(node) => {
             leftPaneRef.current = node;
           }}
-          className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)] shadow-sm"
+          className="flex min-h-0 min-w-0 flex-col overflow-hidden border-[var(--line)] bg-[var(--sheet)] lg:border-r"
           aria-label="Document viewer"
         >
           <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--soft)] px-3 py-1.5">
@@ -1129,11 +1107,7 @@ export const Results = ({
               </span>
             )}
           </div>
-          {selectedItem && !locationFound ? (
-            <div className="src-hl-banner" role="status">
-              Source location not found for “{selectedItem.label}”. Extracted value is still shown on the right.
-            </div>
-          ) : selectedItem && locationFound && (previewKind === "none" || (previewKind === "pdf" && !selectedHasBoxes && !pdfReady)) ? (
+          {selectedItem && locationFound && (previewKind === "none" || (previewKind === "pdf" && !selectedHasBoxes && !pdfReady)) ? (
             <div className="src-hl-banner src-hl-banner-info" role="status">
               Located in source
               {primaryLocation(selectedLocations)?.page
@@ -1179,8 +1153,17 @@ export const Results = ({
                 selectedLabel={selectedItem?.label ?? null}
               />
             ) : previewKind === "image" && previewUrl ? (
-              <div className="relative mx-auto bg-white shadow-lg ring-1 ring-slate-200" style={{ width: sheetWidth }}>
-                <img src={previewUrl} alt={job.fileName} className="block w-full object-contain" draggable={false} />
+              <div
+                className="relative mx-auto overflow-hidden bg-white shadow-lg ring-1 ring-slate-200"
+                style={{ width: sheetWidth }}
+                data-doc-page={1}
+              >
+                <img
+                  src={previewUrl}
+                  alt={job.fileName}
+                  className="block h-auto w-full max-w-none"
+                  draggable={false}
+                />
                 <SourceHighlightLayer locations={selectedLocations} page={1} selected />
               </div>
             ) : previewKind === "pdf" && !previewFile ? (
@@ -1334,7 +1317,7 @@ export const Results = ({
               <div className="grid h-full min-h-[280px] place-items-center text-center">
                 <div className="max-w-sm rounded-2xl border border-dashed border-[var(--line-strong)] bg-[var(--sheet)] px-6 py-8">
                   <div className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                    <FileJson className="h-5 w-5" />
+                    <FileText className="h-5 w-5" />
                   </div>
                   <p className="text-sm font-bold text-[var(--ink-strong)]">
                     {previewFile ? "No live preview for this file type" : "Document file unavailable"}
@@ -1351,7 +1334,7 @@ export const Results = ({
         </section>
 
         <aside
-          className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--sheet)] shadow-sm"
+          className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--sheet)]"
           aria-label="Extracted fields"
         >
           <div className="flex shrink-0 flex-nowrap items-center gap-2 border-b border-[var(--line)] bg-[var(--soft)] px-3 py-1.5">
@@ -1370,10 +1353,6 @@ export const Results = ({
                 className="h-8 w-full rounded-lg border border-[var(--line)] bg-[var(--sheet)] pl-8 pr-3 text-sm outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
               />
             </label>
-            <button type="button" onClick={addItem} className="app-btn-primary has-plus">
-              <span className="app-btn-plus" aria-hidden="true">+</span>
-              Add New Item
-            </button>
           </div>
 
           <div
@@ -1389,14 +1368,14 @@ export const Results = ({
                       ? "No extracted items match this search."
                       : job.status === "running"
                         ? "Extracting fields…"
-                        : "No data extracted"}
+                        : "No data Matched"}
                   </p>
                   <p className="mt-1.5 mb-0 text-xs text-[var(--muted)]">
                     {query.trim()
                       ? "Try a different search term."
                       : job.status === "running"
                         ? "Values will appear here as soon as extraction finishes."
-                        : "The AI did not find field values in this document. You can add fields manually."}
+                        : "No template fields matched in this document."}
                   </p>
                 </div>
               </div>
@@ -1529,10 +1508,3 @@ export const Results = ({
 
 const toolBtn =
   "grid h-8 w-8 place-items-center rounded-lg border border-[var(--line)] bg-[var(--soft)] text-[var(--ink)] transition hover:bg-[var(--hover)] disabled:opacity-40";
-
-const escapeXml = (value: string) =>
-  value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");

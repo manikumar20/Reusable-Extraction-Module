@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { jobFromDocument, mimeForFileName } from "@/lib/jobFromDocument";
 import { Results } from "@/components/extract/Results";
 import { apiUrl } from "@/services/client";
@@ -10,14 +11,6 @@ import {
   stageUploads,
   type StagedFile,
 } from "@/services/batches";
-import { downloadDriveFile, listDriveFiles } from "@/services/drive";
-import {
-  disconnectOneDrive as apiDisconnectOneDrive,
-  downloadConnectedOneDriveFile,
-  getOneDriveAuthUrl,
-  getOneDriveStatus,
-  listOneDriveShareLink,
-} from "@/services/onedrive";
 import {
   EXTRACTION_MAX_ATTEMPTS,
   ExtractionSlotQueue,
@@ -29,6 +22,7 @@ import {
   UploadPanel,
   type QueueItem,
 } from "@/components/extract/UploadPanel";
+import { PATHS } from "@/constants/paths";
 
 const statusFromStaged = (status: StagedFile["status"]): QueueItem["status"] => {
   if (status === "Uploaded") return "ready";
@@ -48,6 +42,12 @@ const queueItemFromStaged = (file: StagedFile, existing?: QueueItem): QueueItem 
   kind: "file",
   fileName: file.originalName,
   fileSize: file.sizeBytes,
+  actualSize:
+    file.originalSizeBytes ??
+    existing?.actualSize ??
+    existing?.file?.size ??
+    null,
+  compressedSize: file.sizeBytes,
   status: statusFromStaged(file.status),
   progress: progressFromStaged(file.status),
   message:
@@ -60,6 +60,10 @@ const queueItemFromStaged = (file: StagedFile, existing?: QueueItem): QueueItem 
   file: existing?.file,
   attempts: existing?.attempts,
   permanentlyFailed: existing?.permanentlyFailed,
+  inputTokens: file.inputTokens ?? existing?.inputTokens ?? null,
+  outputTokens: file.outputTokens ?? existing?.outputTokens ?? null,
+  tokenCostUsd: file.tokenCostUsd ?? existing?.tokenCostUsd ?? null,
+  result: existing?.result,
 });
 
 const DISMISSED_BATCHES_KEY = "extractiq-dismissed-batches";
@@ -123,6 +127,7 @@ const fallbackJob = (item: QueueItem): Job => ({
 });
 
 export const ExtractPage = () => {
+  const navigate = useNavigate();
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -137,8 +142,6 @@ export const ExtractPage = () => {
   const [inspectFields, setInspectFields] = useState<ExtractedFieldRow[]>([]);
   const [inspectDocumentId, setInspectDocumentId] = useState<number | null>(null);
   const [inspectJobSnapshot, setInspectJobSnapshot] = useState<Job | null>(null);
-  const [oneDriveConnected, setOneDriveConnected] = useState(false);
-  const [oneDriveAccount, setOneDriveAccount] = useState("");
   const [queueHydrated, setQueueHydrated] = useState(false);
   const dismissedBatches = useRef(readDismissedBatches());
   const queueRef = useRef(queue);
@@ -170,38 +173,40 @@ export const ExtractPage = () => {
         return submitOneRef.current(row, attempt);
       },
       requeueForRetry: (itemId, attempt, maxAttempts) => {
-        setQueue((current) => {
-          const row = current.find((entry) => entry.id === itemId);
-          if (!row) return current;
-          const rest = current.filter((entry) => entry.id !== itemId);
-          return [
-            ...rest,
-            {
-              ...row,
-              status: "ready",
-              progress: 0,
-              permanentlyFailed: false,
-              attempts: attempt,
-              message: `Waiting to retry (${attempt}/${maxAttempts})…`,
-            },
-          ];
-        });
+        const current = queueRef.current;
+        const row = current.find((entry) => entry.id === itemId);
+        if (!row) return;
+        const rest = current.filter((entry) => entry.id !== itemId);
+        const next = [
+          ...rest,
+          {
+            ...row,
+            status: "ready" as const,
+            progress: 0,
+            permanentlyFailed: false,
+            attempts: attempt,
+            message: `Waiting to retry (${attempt}/${maxAttempts})…`,
+          },
+        ];
+        // Keep ref in sync so the slot pump can start the next attempt immediately.
+        queueRef.current = next;
+        setQueue(next);
       },
       markPermanentlyFailed: (itemId, attempts, message) => {
-        setQueue((current) =>
-          current.map((row) =>
-            row.id === itemId
-              ? {
-                  ...row,
-                  status: "error",
-                  progress: 0,
-                  permanentlyFailed: true,
-                  attempts,
-                  message: message || `Failed after ${attempts} attempts.`,
-                }
-              : row,
-          ),
+        const next = queueRef.current.map((row) =>
+          row.id === itemId
+            ? {
+                ...row,
+                status: "error" as const,
+                progress: 0,
+                permanentlyFailed: true,
+                attempts,
+                message: message || `Failed after ${attempts} attempts.`,
+              }
+            : row,
         );
+        queueRef.current = next;
+        setQueue(next);
       },
     });
   }
@@ -222,6 +227,15 @@ export const ExtractPage = () => {
     if (dismissedBatches.current.has(file.id)) return;
     setQueue((current) => {
       const existing = current.find((row) => row.stagedId === file.id);
+      // Stale Failed from a prior attempt must not clobber auto-retry "ready" state.
+      if (
+        existing &&
+        file.status === "Failed" &&
+        existing.status === "ready" &&
+        !existing.permanentlyFailed
+      ) {
+        return current;
+      }
       const nextItem = queueItemFromStaged(file, existing);
       // Trust server status. Do not keep a sticky "running" when the backend
       // recovered a timed-out job back to Uploaded/ready.
@@ -233,10 +247,24 @@ export const ExtractPage = () => {
           existing.documentId === nextItem.documentId &&
           existing.fileName === nextItem.fileName &&
           existing.fileSize === nextItem.fileSize &&
+          existing.actualSize === nextItem.actualSize &&
+          existing.compressedSize === nextItem.compressedSize &&
+          existing.inputTokens === nextItem.inputTokens &&
+          existing.outputTokens === nextItem.outputTokens &&
+          existing.tokenCostUsd === nextItem.tokenCostUsd &&
           existing.attempts === nextItem.attempts &&
           existing.permanentlyFailed === nextItem.permanentlyFailed;
         if (unchanged) return current;
-        return current.map((row) => (row.stagedId === file.id ? nextItem : row));
+        return current.map((row) =>
+          row.stagedId === file.id
+            ? {
+                ...nextItem,
+                attempts: existing.attempts,
+                permanentlyFailed: existing.permanentlyFailed,
+                file: existing.file,
+              }
+            : row,
+        );
       }
       return [nextItem, ...current];
     });
@@ -417,17 +445,22 @@ export const ExtractPage = () => {
           current.map((row) => {
             if (row.id !== item.id) return row;
             const next = queueItemFromStaged(staged, row);
+            // Keep "running" on Failed so the slot queue can auto-retry without a manual click.
+            const keepRunning =
+              staged.status === "Uploaded" || staged.status === "Failed";
             return {
               ...next,
               id: row.id,
               file: row.file ?? item.file,
               attempts: attempt,
               permanentlyFailed: false,
-              status: staged.status === "Uploaded" ? "running" : next.status,
+              status: keepRunning ? "running" : next.status,
               message:
-                attempt > 1
-                  ? `Attempt ${attempt}/${EXTRACTION_MAX_ATTEMPTS} · Processing…`
-                  : staged.errorMessage || undefined,
+                staged.status === "Failed"
+                  ? staged.errorMessage || "Extraction failed."
+                  : attempt > 1
+                    ? `Attempt ${attempt}/${EXTRACTION_MAX_ATTEMPTS} · Processing…`
+                    : staged.errorMessage || undefined,
             };
           }),
         );
@@ -449,13 +482,7 @@ export const ExtractPage = () => {
         return { ok: true as const };
       } catch (error) {
         const message = error instanceof Error ? error.message : "Extraction failed.";
-        setQueue((current) =>
-          current.map((row) =>
-            row.id === item.id
-              ? { ...row, status: "error", message, progress: 0, attempts: attempt }
-              : row,
-          ),
-        );
+        // Leave status to the slot queue (auto-retry or permanent fail).
         return { ok: false as const, errorMessage: message };
       }
     },
@@ -479,8 +506,24 @@ export const ExtractPage = () => {
   const startExtract = useCallback(
     (itemId: string) => {
       const snapshot = queueRef.current.find((row) => row.id === itemId);
-      if (!snapshot || snapshot.permanentlyFailed) return;
+      if (!snapshot) return;
       if (!snapshot.file && !snapshot.stagedId) return;
+      // Fresh manual Extract — clear prior attempt counters (auto-retry uses its own loop).
+      if (snapshot.status === "error" || snapshot.permanentlyFailed) {
+        slotQueue.forget(itemId);
+        const reset = {
+          ...snapshot,
+          status: "ready" as const,
+          progress: 0,
+          message: "Ready",
+          permanentlyFailed: false,
+          attempts: 0,
+        };
+        queueRef.current = queueRef.current.map((row) =>
+          row.id === itemId ? reset : row,
+        );
+        setQueue(queueRef.current);
+      }
       slotQueue.schedule([itemId]);
     },
     [slotQueue],
@@ -513,11 +556,16 @@ export const ExtractPage = () => {
           });
           setQueue((current) => [
             ...current,
-            ...staged.map((file, fileIndex) => ({
-              ...queueItemFromStaged(file),
-              // Keep the browser File so Extract can re-upload after a backend restart.
-              file: chunk[fileIndex],
-            })),
+            ...staged.map((file, fileIndex) => {
+              const local = chunk[fileIndex];
+              return {
+                ...queueItemFromStaged(file),
+                // Keep the browser File so Extract can re-upload after a backend restart.
+                file: local,
+                actualSize: file.originalSizeBytes ?? local?.size ?? null,
+                compressedSize: file.sizeBytes,
+              };
+            }),
           ]);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Could not compress the upload.";
@@ -530,6 +578,8 @@ export const ExtractPage = () => {
               file,
               fileName: file.name,
               fileSize: file.size,
+              actualSize: file.size,
+              compressedSize: null,
               status: "ready" as const,
               progress: 0,
             })),
@@ -633,103 +683,11 @@ export const ExtractPage = () => {
     }
   }, [loadDocuments, mergeStagedIntoQueue]);
 
-  const refreshOneDriveStatus = useCallback(async () => {
-    try {
-      const status = await getOneDriveStatus();
-      if (status.connected) {
-        setOneDriveConnected(true);
-        setOneDriveAccount(status.accountEmail || status.accountName || "");
-      } else {
-        setOneDriveConnected(false);
-        setOneDriveAccount("");
-      }
-    } catch {
-      setOneDriveConnected(false);
-      setOneDriveAccount("");
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshOneDriveStatus();
-  }, [refreshOneDriveStatus]);
-
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const flag = params.get("onedrive");
-    if (!flag) return;
-    if (flag === "connected") {
-      setUploadError("");
-      void refreshOneDriveStatus();
-    } else if (flag === "error") {
-      setUploadError(params.get("onedriveMessage") || "OneDrive connection failed.");
-    }
-    params.delete("onedrive");
-    params.delete("onedriveMessage");
-    const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}${window.location.hash}`;
-    window.history.replaceState({}, "", next);
-  }, [refreshOneDriveStatus]);
-
-  const importFromDrive = useCallback(
-    async (url: string) => {
-      setUploadError("");
-      const listed = await listDriveFiles(url);
-      if (!listed.files.length) {
-        setUploadError("No supported files were found in that Drive link.");
-        return;
-      }
-      const files: File[] = [];
-      const failures: string[] = [];
-      for (const entry of listed.files) {
-        try {
-          files.push(await downloadDriveFile(entry));
-        } catch (error) {
-          failures.push(
-            `${entry.name}: ${error instanceof Error ? error.message : "download failed"}`,
-          );
-        }
-      }
-      if (files.length) await compressIncoming(files);
-      if (failures.length) {
-        setUploadError(`Loaded ${files.length} file(s). Skipped: ${failures.join("; ")}`);
-      }
-    },
-    [compressIncoming],
-  );
-
-  const connectOneDrive = useCallback(async () => {
-    const url = await getOneDriveAuthUrl();
-    window.location.assign(url);
-  }, []);
-
-  const fetchOneDriveLink = useCallback(
-    async (url: string) => {
-      setUploadError("");
-      const listed = await listOneDriveShareLink(url);
-      const files: File[] = [];
-      const failures: string[] = [];
-      for (const entry of listed) {
-        try {
-          files.push(await downloadConnectedOneDriveFile(entry));
-        } catch (error) {
-          failures.push(`${entry.name}: ${error instanceof Error ? error.message : "download failed"}`);
-        }
-      }
-      if (files.length) await compressIncoming(files);
-      if (!files.length && !failures.length) {
-        setUploadError("No files were found in that OneDrive link.");
-      }
-      if (failures.length) {
-        setUploadError(`Loaded ${files.length} file(s). Skipped: ${failures.join("; ")}`);
-      }
-    },
-    [compressIncoming],
-  );
-
-  const disconnectOneDriveAccount = useCallback(async () => {
-    await apiDisconnectOneDrive();
-    setOneDriveConnected(false);
-    setOneDriveAccount("");
-  }, []);
+    if (!params.get("onedrive") && !params.get("google")) return;
+    navigate(`${PATHS.SETTINGS_CONFIGURATIONS}?${params.toString()}`, { replace: true });
+  }, [navigate]);
 
   const closeInspect = useCallback(() => {
     setInspecting(false);
@@ -773,6 +731,44 @@ export const ExtractPage = () => {
       }
       slotQueue.forget(itemId);
       setQueue((current) => current.filter((row) => row.id !== itemId));
+      void slotQueue.pump();
+    },
+    [slotQueue],
+  );
+
+  const removeManyFromQueue = useCallback(
+    (itemIds: string[]) => {
+      if (!itemIds.length) return;
+      const idSet = new Set(itemIds);
+      const rows = queueRef.current.filter((row) => idSet.has(row.id));
+      if (!rows.length) return;
+
+      const nextDismissed = new Set(dismissedBatches.current);
+      for (const item of rows) {
+        if (!item.stagedId) continue;
+        nextDismissed.add(item.stagedId);
+        void deleteStagedFile(item.stagedId).catch(() => undefined);
+      }
+      if (nextDismissed.size !== dismissedBatches.current.size) {
+        dismissedBatches.current = nextDismissed;
+        writeDismissedBatches(nextDismissed);
+      }
+
+      const session = readReviewSession();
+      if (
+        session &&
+        rows.some(
+          (item) =>
+            session.itemId === item.id ||
+            (item.stagedId && session.stagedId === item.stagedId) ||
+            (item.documentId != null && session.documentId === item.documentId),
+        )
+      ) {
+        writeReviewSession(null);
+      }
+
+      for (const item of rows) slotQueue.forget(item.id);
+      setQueue((current) => current.filter((row) => !idSet.has(row.id)));
       void slotQueue.pump();
     },
     [slotQueue],
@@ -988,14 +984,9 @@ export const ExtractPage = () => {
           onExtract={startExtract}
           onExtractAll={extractAll}
           onSave={saveDocuments}
-          onImportDrive={importFromDrive}
-          onConnectOneDrive={connectOneDrive}
-          onFetchOneDriveLink={fetchOneDriveLink}
-          onDisconnectOneDrive={disconnectOneDriveAccount}
-          oneDriveConnected={oneDriveConnected}
-          oneDriveAccount={oneDriveAccount}
           onInspect={openInspect}
           onRemove={removeFromQueue}
+          onRemoveMany={removeManyFromQueue}
           onDismissError={() => setUploadError("")}
         />
       )}

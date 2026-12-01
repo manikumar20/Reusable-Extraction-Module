@@ -112,6 +112,7 @@ const detectTemplateFields = async (
     name: TOOL_NAME,
     description:
       "Save which catalogue fields this document shows, and suggest new fields for any other clearly labeled values.",
+    strict: true,
     input_schema: {
       type: "object",
       additionalProperties: false,
@@ -162,14 +163,21 @@ const detectTemplateFields = async (
               },
               description: {
                 type: "string",
-                description: "Optional one-sentence extractor hint.",
+                description: "Optional one-sentence extractor hint; use empty string if none.",
               },
               sampleValue: {
                 type: "string",
                 description: "One value from the document, copied as printed.",
               },
             },
-            required: ["label", "printedLabel", "printedOn", "dataType", "sampleValue"],
+            required: [
+              "label",
+              "printedLabel",
+              "printedOn",
+              "dataType",
+              "description",
+              "sampleValue",
+            ],
           },
         },
       },
@@ -190,8 +198,9 @@ const detectTemplateFields = async (
       client.messages.create({
         model,
         max_tokens: MAX_OUTPUT_TOKENS,
+        thinking: { type: "between_tools" },
         tools: [tool],
-        tool_choice: { type: "tool", name: TOOL_NAME },
+        tool_choice: { type: "auto" },
         messages: [
           {
             role: "user",

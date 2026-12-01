@@ -1,9 +1,74 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { jobFromDocument, mimeForFileName } from "@/lib/jobFromDocument";
 import { Results } from "@/components/extract/Results";
 import { apiUrl } from "@/services/client";
 import type { ExtractedFieldRow, StoredDocument } from "@/types";
+
+type DateFilter = "all" | "today" | "7d" | "30d" | "month" | "custom";
+
+const DATE_OPTIONS: { id: DateFilter; label: string }[] = [
+  { id: "all", label: "All dates" },
+  { id: "today", label: "Today" },
+  { id: "7d", label: "Last 7 days" },
+  { id: "30d", label: "Last 30 days" },
+  { id: "month", label: "This month" },
+  { id: "custom", label: "Custom range" },
+];
+
+const startOfDay = (date: Date) => {
+  const next = new Date(date);
+  next.setHours(0, 0, 0, 0);
+  return next;
+};
+
+const endOfDay = (date: Date) => {
+  const next = new Date(date);
+  next.setHours(23, 59, 59, 999);
+  return next;
+};
+
+const parseDay = (value: string) => {
+  if (!value) return null;
+  const date = new Date(`${value}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const inDateFilter = (
+  uploadedAtValue: string,
+  filter: DateFilter,
+  customFrom: string,
+  customTo: string,
+) => {
+  if (filter === "all") return true;
+  const uploaded = new Date(uploadedAtValue);
+  if (Number.isNaN(uploaded.getTime())) return false;
+
+  const now = new Date();
+  if (filter === "today") {
+    return uploaded >= startOfDay(now) && uploaded <= endOfDay(now);
+  }
+  if (filter === "7d") {
+    const from = startOfDay(now);
+    from.setDate(from.getDate() - 6);
+    return uploaded >= from && uploaded <= endOfDay(now);
+  }
+  if (filter === "30d") {
+    const from = startOfDay(now);
+    from.setDate(from.getDate() - 29);
+    return uploaded >= from && uploaded <= endOfDay(now);
+  }
+  if (filter === "month") {
+    const from = new Date(now.getFullYear(), now.getMonth(), 1);
+    return uploaded >= from && uploaded <= endOfDay(now);
+  }
+
+  const from = parseDay(customFrom);
+  const to = parseDay(customTo);
+  if (from && uploaded < startOfDay(from)) return false;
+  if (to && uploaded > endOfDay(to)) return false;
+  return Boolean(from || to);
+};
 
 const formatClock = (date: Date) => {
   const hour = date.getHours();
@@ -42,7 +107,7 @@ const statusClass = (status: string) => {
   return "pending";
 };
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 20;
 
 const pageRange = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, index) => from + index);
@@ -60,6 +125,11 @@ export const DocumentsPage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [dateFilter, setDateFilter] = useState<DateFilter>("all");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [dateOpen, setDateOpen] = useState(false);
+  const dateRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(1);
   const [gotoPage, setGotoPage] = useState("1");
   const [openId, setOpenId] = useState<number | null>(null);
@@ -86,6 +156,22 @@ export const DocumentsPage = () => {
   useEffect(() => {
     document.title = "Documents · ExtractIQ";
   }, []);
+
+  useEffect(() => {
+    if (!dateOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!dateRef.current?.contains(event.target as Node)) setDateOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDateOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [dateOpen]);
 
   useEffect(() => {
     void load();
@@ -152,20 +238,25 @@ export const DocumentsPage = () => {
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return documents;
     return documents.filter((document) => {
+      if (!inDateFilter(document.uploadedAt, dateFilter, dateFrom, dateTo)) return false;
+      if (!needle) return true;
       const hay = `${document.fileName} ${document.documentType} ${document.status} ${document.templateName ?? ""} ${document.templateId ?? ""} ${(document.sources ?? []).join(" ")}`.toLowerCase();
       return hay.includes(needle);
     });
-  }, [documents, query]);
+  }, [documents, query, dateFilter, dateFrom, dateTo]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const pageSafe = Math.min(page, pageCount);
   const paged = filtered.slice((pageSafe - 1) * PAGE_SIZE, pageSafe * PAGE_SIZE);
+  const dateLabel =
+    dateFilter === "custom" && (dateFrom || dateTo)
+      ? `${dateFrom || "…"} → ${dateTo || "…"}`
+      : DATE_OPTIONS.find((option) => option.id === dateFilter)?.label || "All dates";
 
   useEffect(() => {
     setPage(1);
-  }, [query]);
+  }, [query, dateFilter, dateFrom, dateTo]);
 
   useEffect(() => {
     setGotoPage(String(pageSafe));
@@ -238,6 +329,13 @@ export const DocumentsPage = () => {
 
   return (
     <section className="docs-page">
+      <header className="docs-page-head">
+        <div>
+          <h1>Documents</h1>
+          <p>Review saved extractions and open any file for editing.</p>
+        </div>
+      </header>
+
       <div className="docs-toolbar">
         <label className="docs-search-wrap">
           <span className="docs-search-icon" aria-hidden="true">
@@ -252,16 +350,101 @@ export const DocumentsPage = () => {
             aria-label="Search documents"
           />
         </label>
+
+        <div className="docs-date-menu" ref={dateRef}>
+          <button
+            type="button"
+            className={`docs-date-trigger${dateOpen ? " open" : ""}${dateFilter !== "all" ? " active" : ""}`}
+            aria-haspopup="listbox"
+            aria-expanded={dateOpen}
+            onClick={() => setDateOpen((open) => !open)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
+              <path d="M8 3.5v3M16 3.5v3M3.5 10h17" />
+            </svg>
+            <span>{dateLabel}</span>
+            <svg className="docs-date-chevron" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m4 6 4 4 4-4" />
+            </svg>
+          </button>
+          {dateOpen ? (
+            <div className="docs-date-panel" role="listbox" aria-label="Filter by upload date">
+              <ul className="docs-date-list">
+                {DATE_OPTIONS.map((option) => {
+                  const selected = option.id === dateFilter;
+                  return (
+                    <li key={option.id}>
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={`docs-date-option${selected ? " selected" : ""}`}
+                        onClick={() => {
+                          setDateFilter(option.id);
+                          if (option.id !== "custom") setDateOpen(false);
+                        }}
+                      >
+                        <span>{option.label}</span>
+                        {selected ? (
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="m3.5 8.2 3 3 6-6.4" />
+                          </svg>
+                        ) : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {dateFilter === "custom" ? (
+                <div className="docs-date-custom">
+                  <label>
+                    <span>From</span>
+                    <input
+                      type="date"
+                      value={dateFrom}
+                      max={dateTo || undefined}
+                      onChange={(event) => setDateFrom(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>To</span>
+                    <input
+                      type="date"
+                      value={dateTo}
+                      min={dateFrom || undefined}
+                      onChange={(event) => setDateTo(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="docs-date-apply"
+                    onClick={() => setDateOpen(false)}
+                  >
+                    Apply
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
         <span className="docs-count">
           {filtered.length} of {documents.length} document{documents.length === 1 ? "" : "s"}
         </span>
         <div className="docs-head-actions">
-          <button type="button" className="docs-refresh" aria-label="Refresh" title="Refresh" onClick={() => void load()}>
+          <button
+            type="button"
+            className="docs-refresh"
+            aria-label="Refresh documents"
+            title="Refresh"
+            onClick={() => void load()}
+          >
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M21 12a9 9 0 0 1-15.4 6.4" />
-              <path d="M3 12a9 9 0 0 1 15.4-6.4" />
-              <path d="M21 3v6h-6" />
-              <path d="M3 21v-6h6" />
+              <path d="M4 12a8 8 0 0 1 13.7-5.6" />
+              <path d="M20 12a8 8 0 0 1-13.7 5.6" />
+              <polyline points="18 3 18 8 13 8" />
+              <polyline points="6 21 6 16 11 16" />
             </svg>
           </button>
           <Link className="docs-create-btn" to="/">
@@ -289,7 +472,7 @@ export const DocumentsPage = () => {
       )}
 
       {!loading && documents.length > 0 && filtered.length === 0 && (
-        <p className="hint">No documents match that search.</p>
+        <p className="hint">No documents match that search or date filter.</p>
       )}
 
       {!loading && filtered.length > 0 && (
@@ -299,7 +482,6 @@ export const DocumentsPage = () => {
               <tr>
                 <th>Document name</th>
                 <th>Template</th>
-                <th>Name</th>
                 <th>Fields</th>
                 <th>Source</th>
                 <th>Status</th>
@@ -320,13 +502,6 @@ export const DocumentsPage = () => {
                     <strong className="docs-file-name" title={document.fileName}>
                       {document.fileName}
                     </strong>
-                  </td>
-                  <td className="docs-nowrap">
-                    {document.templateId == null ? (
-                      <span className="docs-muted">—</span>
-                    ) : (
-                      document.templateId
-                    )}
                   </td>
                   <td onClick={(event) => event.stopPropagation()}>
                     {document.templateId != null && document.templateName ? (

@@ -61,6 +61,8 @@ export const handleOneDriveStatus = async (request: Request, response: Response)
 export const handleOneDriveDisconnect = async (request: Request, response: Response) => {
   const user = getAuthUser(request);
   await disconnectOneDrive(user.sub);
+  const { deleteWatchedFolder } = await import("../../db/scheduler/cloudSchedulerDb.js");
+  await deleteWatchedFolder(user.sub, "onedrive").catch(() => undefined);
   response.json({ connected: false });
 };
 
