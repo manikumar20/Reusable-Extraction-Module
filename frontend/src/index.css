@@ -6044,9 +6044,18 @@ html body .docs-page-head p:not(.textLayer):not(.textLayer *):not(.react-pdf__Pa
   stroke-linejoin: round;
 }
 
+.docs-actions .docs-action.view,
 .docs-actions .docs-action.edit {
   color: #0f766e;
   background: #eef8f6;
+}
+
+.docs-actions .docs-action.view {
+  width: auto;
+  padding: 0 10px;
+  gap: 5px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .docs-actions .docs-action.danger {
@@ -6054,6 +6063,7 @@ html body .docs-page-head p:not(.textLayer):not(.textLayer *):not(.react-pdf__Pa
   background: #fff1f4;
 }
 
+.docs-actions .docs-action.view:hover,
 .docs-actions .docs-action.edit:hover { background: #e3f4f1; }
 .docs-actions .docs-action.danger:hover { background: #ffe4ea; }
 

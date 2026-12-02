@@ -292,6 +292,7 @@ export const Results = ({
   const [docxError, setDocxError] = useState("");
   const [pdfError, setPdfError] = useState("");
   const [pdfReady, setPdfReady] = useState(false);
+  const [imageReady, setImageReady] = useState(false);
   const [textError, setTextError] = useState("");
   const [textBody, setTextBody] = useState("");
   const [page, setPage] = useState(1);
@@ -441,6 +442,7 @@ export const Results = ({
     setDocxError("");
     setPdfError("");
     setPdfReady(false);
+    setImageReady(false);
     setPdfData(null);
     setTextError("");
     setPage(1);
@@ -586,7 +588,7 @@ export const Results = ({
     };
   }, [previewFile, previewKind]);
 
-  // Scroll active text/PDF highlight into view after selection / when PDF pages finish loading.
+  // Scroll active text/PDF/image highlight into view after selection / when viewer finishes loading.
   useEffect(() => {
     if (!selectedId) return;
     const mappedPage = primaryLocation(selectedLocations)?.page;
@@ -602,11 +604,19 @@ export const Results = ({
       });
       return () => window.cancelAnimationFrame(frame);
     }
+    if (previewKind === "image" && imageReady) {
+      const frame = window.requestAnimationFrame(() => {
+        const pageNode = viewerRef.current?.querySelector<HTMLElement>('[data-doc-page="1"]');
+        const activeBox = pageNode?.querySelector<HTMLElement>("[data-src-hl='active']");
+        activeBox?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
     const frame = window.requestAnimationFrame(() => {
       highlightRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedId, selectedLocations, page, previewKind, textBody, pdfReady]);
+  }, [selectedId, selectedLocations, page, previewKind, textBody, pdfReady, imageReady]);
 
   // Highlight extracted field values inside the rendered DOCX (text may span many Word runs).
   useEffect(() => {
@@ -1163,6 +1173,7 @@ export const Results = ({
                   alt={job.fileName}
                   className="block h-auto w-full max-w-none"
                   draggable={false}
+                  onLoad={() => setImageReady(true)}
                 />
                 <SourceHighlightLayer locations={selectedLocations} page={1} selected />
               </div>

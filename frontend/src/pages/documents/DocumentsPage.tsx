@@ -534,15 +534,12 @@ export const DocumentsPage = () => {
                     <div className="docs-actions" onClick={(event) => event.stopPropagation()}>
                       <button
                         type="button"
-                        className="docs-action edit"
-                        aria-label={`Edit ${document.fileName}`}
-                        title="Review & edit"
+                        className="docs-action view"
+                        aria-label={`View ${document.fileName}`}
+                        title="View"
                         onClick={() => void openDocument(document)}
                       >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M13.5 6.5 17.5 10.5" />
-                          <path d="M4.5 19.5 8 18.5 18.2 8.3a1.6 1.6 0 0 0-2.3-2.3L5.7 16.2 4.5 19.5z" />
-                        </svg>
+                        View
                       </button>
                       <button
                         type="button"

@@ -1,25 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderSearch, RefreshCw } from "lucide-react";
-
-/** Google Drive colour logo — inline SVG so no extra dependency. */
-const GoogleDriveIcon = () => (
-  <svg viewBox="0 0 87.3 78" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8H.1c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
-    <path d="M43.65 25 29.9 1.2C28.55 2 27.4 3.1 26.6 4.5L1.3 48.5A9 9 0 0 0 .1 53h27.5z" fill="#00ac47"/>
-    <path d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H60.1l5.85 11.95z" fill="#ea4335"/>
-    <path d="M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
-    <path d="M60.1 53H27.6L13.85 76.8c1.35.8 2.9 1.2 4.5 1.2h50.6c1.6 0 3.15-.4 4.5-1.2z" fill="#2684fc"/>
-    <path d="M73.4 26.5 60.5 4.5C59.7 3.1 58.55 2 57.2 1.2L43.65 25l16.45 28H86.9c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
-  </svg>
-);
-
-/** OneDrive logo — inline SVG. */
-const OneDriveIcon = () => (
-  <svg viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <path d="M28.9 20.4A13.5 13.5 0 0 0 16.5 12C10.2 12 5 17.1 5 23.5c0 .5 0 1 .1 1.4A10.5 10.5 0 0 0 10.5 44h26a7.5 7.5 0 0 0 1.5-14.8 13.5 13.5 0 0 0-9.1-8.8z" fill="#0364b8"/>
-    <path d="M36.5 44h-26a10.5 10.5 0 0 1-5.4-19.1A13.5 13.5 0 0 1 28.9 20.4a13.5 13.5 0 0 1 9.1 8.8A7.5 7.5 0 0 1 36.5 44z" fill="#0078d4"/>
-  </svg>
-);
+import { Cloud, FolderSearch, RefreshCw } from "lucide-react";
 import {
   cancelCloudJob,
   getSchedulerWatch,
@@ -58,7 +38,7 @@ const providerLabel = (value: CloudSchedulerJob["provider"]) =>
   value === "onedrive" ? "OneDrive" : "Google Drive";
 
 const statusMeta = (value: CloudSchedulerJob["status"]) => {
-  if (value === "detected") return { label: "Awaiting", tone: "awaiting" };
+  if (value === "detected") return { label: "Awaiting schedule", tone: "awaiting" };
   if (value === "scheduled") return { label: "Scheduled", tone: "scheduled" };
   if (value === "running") return { label: "Running", tone: "running" };
   if (value === "completed") return { label: "Completed", tone: "done" };
@@ -72,59 +52,6 @@ const toLocalInputValue = (iso?: string | null) => {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
-
-const parseLocalInput = (value: string) => {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-};
-
-const formatChipDate = (value: string) => {
-  const date = parseLocalInput(value);
-  if (!date) return "Pick a date";
-  return date.toLocaleDateString(undefined, {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-};
-
-const formatChipTime = (value: string) => {
-  const date = parseLocalInput(value);
-  if (!date) return "--:--";
-  return date.toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-};
-
-type DateTimeChipProps = {
-  value: string;
-  onChange: (value: string) => void;
-  ariaLabel: string;
-  compact?: boolean;
-};
-
-const DateTimeChip = ({ value, onChange, ariaLabel, compact }: DateTimeChipProps) => (
-  <label className={`tasks-dt-chip${compact ? " compact" : ""}${value ? "" : " empty"}`}>
-    <span className="tasks-dt-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none">
-        <rect x="3" y="5" width="18" height="16" rx="2.5" stroke="currentColor" strokeWidth="1.8" />
-        <path d="M8 3v4M16 3v4M3 10h18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      </svg>
-    </span>
-    <span className="tasks-dt-date">{formatChipDate(value)}</span>
-    <span className="tasks-dt-time">{formatChipTime(value)}</span>
-    <input
-      className="tasks-dt-input"
-      type="datetime-local"
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      aria-label={ariaLabel}
-    />
-  </label>
-);
 
 const matchesFilter = (job: CloudSchedulerJob, filter: StatusFilter) => {
   if (filter === "all") return true;
@@ -146,7 +73,6 @@ export const TasksPage = () => {
   const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkTime, setBulkTime] = useState(() => toLocalInputValue());
-  const [failedDetail, setFailedDetail] = useState<CloudSchedulerJob | null>(null);
   const toastIdRef = useRef(0);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
 
@@ -191,15 +117,6 @@ export const TasksPage = () => {
   useEffect(() => {
     document.title = "Tasks · ExtractIQ";
   }, []);
-
-  useEffect(() => {
-    if (!failedDetail) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFailedDetail(null);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [failedDetail]);
 
   useEffect(() => {
     return () => {
@@ -371,7 +288,7 @@ export const TasksPage = () => {
         next.delete(job.id);
         return next;
       });
-      pushToast("ok", `Removed ${job.fileName} from tasks.`);
+      pushToast("ok", `Cancelled ${job.fileName}.`);
     } catch (reason) {
       pushToast("error", reason instanceof Error ? reason.message : "Could not cancel task.");
     } finally {
@@ -428,10 +345,7 @@ export const TasksPage = () => {
         await cancelCloudJob(job.id);
       }
       await refresh();
-      pushToast(
-        "ok",
-        `Removed ${targets.length} file${targets.length === 1 ? "" : "s"} from tasks.`,
-      );
+      pushToast("ok", `Cancelled ${targets.length} file${targets.length === 1 ? "" : "s"}.`);
       setSelected(new Set());
     } catch (reason) {
       pushToast(
@@ -454,14 +368,13 @@ export const TasksPage = () => {
               {watches.length ? (
                 watches.map((watch) => (
                   <span key={`${watch.provider}-${watch.folderId}`} className="tasks-badge">
-                    <span className="tasks-badge-icon" aria-hidden="true">
-                      {watch.provider === "google" ? <GoogleDriveIcon /> : <OneDriveIcon />}
-                    </span>
-                    {providerLabel(watch.provider)} · Connected
+                    <Cloud aria-hidden="true" />
+                    {providerLabel(watch.provider)} · {watch.folderName} · Connected
                   </span>
                 ))
               ) : (
                 <span className="tasks-badge muted">
+                  <Cloud aria-hidden="true" />
                   No ExtractIQ folder linked
                 </span>
               )}
@@ -486,6 +399,7 @@ export const TasksPage = () => {
       <div className="tasks-bulk">
         <div className="tasks-bulk-left">
           <label className="tasks-field">
+            <span>Status</span>
             <select
               value={filter}
               onChange={(event) => setFilter(event.target.value as StatusFilter)}
@@ -503,18 +417,21 @@ export const TasksPage = () => {
         </div>
 
         <div className="tasks-bulk-right">
-          <DateTimeChip
-            value={bulkTime}
-            onChange={setBulkTime}
-            ariaLabel="Run selected at"
-          />
+          <label className="tasks-field">
+            <span>Run selected at</span>
+            <input
+              type="datetime-local"
+              value={bulkTime}
+              onChange={(event) => setBulkTime(event.target.value)}
+            />
+          </label>
           <button
             type="button"
             className="app-btn-primary"
             disabled={busy || !selectedCount}
             onClick={() => void onScheduleSelected()}
           >
-            Schedule
+            Schedule selected
           </button>
           <button
             type="button"
@@ -522,7 +439,7 @@ export const TasksPage = () => {
             disabled={busy || !selectedCount}
             onClick={() => void onCancelSelected()}
           >
-            Cancel
+            Cancel selected
           </button>
         </div>
       </div>
@@ -567,41 +484,25 @@ export const TasksPage = () => {
                       />
                     </td>
                     <td>
-                      <strong
-                        className="tasks-file-name"
-                        title={
-                          job.errorMessage
-                            ? `${job.fileName} — ${job.errorMessage}`
-                            : job.fileName
-                        }
-                      >
+                      <strong className="tasks-file-name" title={job.fileName}>
                         {job.fileName}
                       </strong>
+                      {job.errorMessage ? (
+                        <span className="tasks-row-error">{job.errorMessage}</span>
+                      ) : null}
                     </td>
-                    <td className="tasks-cell-plain">{providerLabel(job.provider)}</td>
-                    <td className="tasks-cell-plain">{formatWhen(job.detectedAt)}</td>
+                    <td>{providerLabel(job.provider)}</td>
+                    <td>{formatWhen(job.detectedAt)}</td>
                     <td>
-                      {job.status === "failed" ? (
-                        <button
-                          type="button"
-                          className={`tasks-pill ${meta.tone} tasks-pill-btn`}
-                          title="View failure reason"
-                          onClick={() => setFailedDetail(job)}
-                        >
-                          <i aria-hidden="true" />
-                          {meta.label}
-                        </button>
-                      ) : (
-                        <span className={`tasks-pill ${meta.tone}`} title={meta.label}>
-                          <i aria-hidden="true" />
-                          {meta.label}
-                        </span>
-                      )}
+                      <span className={`tasks-pill ${meta.tone}`}>
+                        <i aria-hidden="true" />
+                        {meta.label}
+                      </span>
                     </td>
                     <td>
                       {actionable ? (
                         <input
-                          className="tasks-datetime-simple"
+                          className="tasks-datetime"
                           type="datetime-local"
                           value={draftTimes[job.id] || ""}
                           onChange={(event) =>
@@ -610,7 +511,6 @@ export const TasksPage = () => {
                               [job.id]: event.target.value,
                             }))
                           }
-                          aria-label={`Run at for ${job.fileName}`}
                         />
                       ) : (
                         <span className="tasks-run-at">
@@ -693,40 +593,6 @@ export const TasksPage = () => {
               </button>
             </div>
           ))}
-        </div>
-      ) : null}
-
-      {failedDetail ? (
-        <div
-          className="tasks-modal-backdrop"
-          role="presentation"
-          onClick={() => setFailedDetail(null)}
-        >
-          <div
-            className="tasks-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="tasks-fail-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <h3 id="tasks-fail-title">Extraction failed</h3>
-            <p className="tasks-modal-file" title={failedDetail.fileName}>
-              {failedDetail.fileName}
-            </p>
-            <p className="tasks-modal-reason">
-              {failedDetail.errorMessage?.trim() ||
-                "No failure reason was recorded for this file."}
-            </p>
-            <div className="tasks-modal-actions">
-              <button
-                type="button"
-                className="app-btn-primary"
-                onClick={() => setFailedDetail(null)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
         </div>
       ) : null}
     </section>

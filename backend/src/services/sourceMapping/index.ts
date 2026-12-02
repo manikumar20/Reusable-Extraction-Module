@@ -60,8 +60,9 @@ export const mapExtractedSources = async (input: {
   }
   if (!spans.length) return result;
 
-  // Excel cells are atomic — line/window enriching would drop sheet/cell coords.
-  const enriched = adapter.id === "excel" ? spans : enrichSpans(spans);
+  // Excel cells are atomic and image spans already include Tesseract line/paragraph joins.
+  const enriched =
+    adapter.id === "excel" || adapter.id === "image" ? spans : enrichSpans(spans);
 
   for (const [lineIndex, line] of input.lines.entries()) {
     for (const [fieldKey, raw] of Object.entries(line.fields ?? {})) {

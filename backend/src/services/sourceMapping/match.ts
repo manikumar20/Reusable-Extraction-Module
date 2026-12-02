@@ -9,6 +9,56 @@ type Hit = {
   matchLength: number;
 };
 
+const normalizeWithMap = (source: string) => {
+  const chars: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let pendingSpaceStart: number | null = null;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const cleaned = source[i]!
+      .normalize("NFKC")
+      .replace(/\u00a0/g, " ")
+      .replace(/[\u200b-\u200d\ufeff]/g, "")
+      .toLowerCase();
+    for (const ch of cleaned) {
+      if (/\s/.test(ch)) {
+        if (chars.length > 0 && pendingSpaceStart === null) {
+          pendingSpaceStart = i;
+        }
+        continue;
+      }
+      if (pendingSpaceStart !== null) {
+        chars.push(" ");
+        starts.push(pendingSpaceStart);
+        ends.push(i);
+        pendingSpaceStart = null;
+      }
+      chars.push(ch);
+      starts.push(i);
+      ends.push(i + 1);
+    }
+  }
+
+  return { text: chars.join(""), starts, ends };
+};
+
+const compactWithMap = (source: string) => {
+  const chars: string[] = [];
+  const origIndices: number[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const cleaned = source[i]!
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+    for (const ch of cleaned) {
+      chars.push(ch);
+      origIndices.push(i);
+    }
+  }
+  return { text: chars.join(""), origIndices };
+};
+
 const findInHaystack = (
   haystack: string,
   needle: string,
@@ -17,29 +67,33 @@ const findInHaystack = (
   const exact = haystack.indexOf(needle);
   if (exact >= 0) return { index: exact, length: needle.length, confidence: "exact" };
 
-  const normHay = normalizeValue(haystack);
   const normNeedle = normalizeValue(needle);
   if (normNeedle.length < 2) return null;
-  const normIndex = normHay.indexOf(normNeedle);
+  const mappedNorm = normalizeWithMap(haystack);
+  const normIndex = mappedNorm.text.indexOf(normNeedle);
   if (normIndex >= 0) {
-    // Map normalized index approximately back by scanning original.
-    let seen = 0;
-    for (let i = 0; i < haystack.length; i += 1) {
-      const ch = haystack[i] ?? "";
-      if (/\s/.test(ch) && (i === 0 || /\s/.test(haystack[i - 1] ?? ""))) continue;
-      if (seen === normIndex) {
-        return { index: i, length: Math.max(needle.length, normNeedle.length), confidence: "normalized" };
-      }
-      if (!/\s/.test(ch)) seen += 1;
-      else if (i > 0 && !/\s/.test(haystack[i - 1] ?? "")) seen += 1;
-    }
-    return { index: 0, length: needle.length, confidence: "normalized" };
+    const start = mappedNorm.starts[normIndex] ?? 0;
+    const end = mappedNorm.ends[normIndex + normNeedle.length - 1] ?? start + normNeedle.length;
+    return {
+      index: start,
+      length: Math.max(1, end - start),
+      confidence: "normalized",
+    };
   }
 
-  const compactHay = compactValue(haystack);
   const compactNeedle = compactValue(needle);
-  if (compactNeedle.length >= 4 && compactHay.includes(compactNeedle)) {
-    return { index: 0, length: needle.length, confidence: "normalized" };
+  if (compactNeedle.length >= 4) {
+    const mappedCompact = compactWithMap(haystack);
+    const compactIndex = mappedCompact.text.indexOf(compactNeedle);
+    if (compactIndex >= 0) {
+      const start = mappedCompact.origIndices[compactIndex] ?? 0;
+      const last = mappedCompact.origIndices[compactIndex + compactNeedle.length - 1] ?? start;
+      return {
+        index: start,
+        length: Math.max(1, last - start + 1),
+        confidence: "normalized",
+      };
+    }
   }
   return null;
 };
@@ -224,21 +278,37 @@ const keywordOverlapHits = (spans: TextSpan[], value: string): Hit[] => {
   ];
   if (keywords.length < 2) return [];
 
-  let best: { span: TextSpan; score: number; quote: string } | null = null;
+  let best: {
+    span: TextSpan;
+    score: number;
+    quote: string;
+    matchStart: number;
+    matchLength: number;
+  } | null = null;
   for (const span of spans) {
     const hay = normalizeValue(span.text);
     if (hay.length < 8) continue;
     let score = 0;
     const matched: string[] = [];
+    let minStart = Number.POSITIVE_INFINITY;
+    let maxEnd = 0;
     for (const word of keywords) {
-      if (hay.includes(word)) {
+      const found = findInHaystack(span.text, word);
+      if (found) {
         score += 1;
         matched.push(word);
+        minStart = Math.min(minStart, found.index);
+        maxEnd = Math.max(maxEnd, found.index + found.length);
       }
     }
     if (score < 2) continue;
     if (!best || score > best.score || (score === best.score && span.text.length < best.span.text.length)) {
-      best = { span, score, quote: matched.slice(0, 4).join(" ") };
+      const matchStart = Number.isFinite(minStart) ? minStart : 0;
+      const matchLength =
+        maxEnd > matchStart
+          ? maxEnd - matchStart
+          : Math.min(span.text.length, Math.max(12, matched.slice(0, 4).join(" ").length));
+      best = { span, score, quote: matched.slice(0, 4).join(" "), matchStart, matchLength };
     }
   }
   if (!best || best.score < 2) return [];
@@ -247,8 +317,8 @@ const keywordOverlapHits = (spans: TextSpan[], value: string): Hit[] => {
       span: best.span,
       confidence: "normalized",
       quote: best.quote || best.span.text.slice(0, 120),
-      matchStart: 0,
-      matchLength: Math.min(best.span.text.length, Math.max(12, best.quote.length)),
+      matchStart: best.matchStart,
+      matchLength: best.matchLength,
     },
   ];
 };
